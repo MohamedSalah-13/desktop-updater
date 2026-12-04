@@ -9,7 +9,8 @@ record Texts(boolean rightToLeft, String title, String available, String current
              String notInstalled, String checkFailed, String downloadFailed, String installFailed,
              String closeOthers, String requiredHeader, String requiredText, String closeProgram,
              String readyHeader, String installNow, String downloadInstaller, String openedInstaller,
-             String openFailed, String ok) {
+             String openFailed, String ok, String newsTitle, String updatedHeader, String updatedFrom,
+             String historyHeader, String version, String currentVersion, String noNotes, String close) {
 
     static final Texts ENGLISH = new Texts(false,
             "Software update",
@@ -39,7 +40,15 @@ record Texts(boolean rightToLeft, String title, String available, String current
             "Download the installer",
             "The installer was downloaded and opened. Finish the installation, then start the program again.",
             "The installer was downloaded, but nothing on this computer opened it. It is here:",
-            "OK");
+            "OK",
+            "What's new",
+            "You now have version %s of %s",
+            "You had version %s.",
+            "What's new in %s",
+            "Version %s",
+            "Version %s (this one)",
+            "This copy carries no release notes.",
+            "Close");
 
     static final Texts ARABIC = new Texts(true,
             "تحديث البرنامج",
@@ -70,7 +79,16 @@ record Texts(boolean rightToLeft, String title, String available, String current
             "تنزيل المثبّت",
             "تم تنزيل المثبّت وفتحه. أكمل التثبيت ثم شغّل البرنامج من جديد.",
             "تم تنزيل المثبّت، لكن لم يفتحه شيء على هذا الجهاز. تجده هنا:",
-            "موافق");
+            "موافق",
+            "ما الجديد",
+            "لديك الآن الإصدار %s من %s",
+            // No full stop after the number, as above.
+            "كان لديك الإصدار %s",
+            "ما الجديد في %s",
+            "الإصدار %s",
+            "الإصدار %s (الحالي)",
+            "لا توجد ملاحظات إصدارات مع هذه النسخة.",
+            "إغلاق");
 
     /** Arabic for {@code ar}, English for everything else. */
     static Texts of(String language) {

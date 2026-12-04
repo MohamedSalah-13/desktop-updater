@@ -223,6 +223,53 @@ for that release) and `found.openPage()` for "What's new". A required release st
 and `checkNow()` still answers with the window. Keep the program's own "put away" (a close button) in the
 program: the consumer is called again at every look while the release is on offer.
 
+## "What's new" after the update
+
+The update window shows a release's notes before it is installed. From v0.7.0 a program can also say what
+is new on the first run after the update, and list every release from a "What's new" item - useful when the
+user asks for "ما الجديد بعد التحديث", a changelog window, or a "What's new" button in About. Three edits:
+
+1. Copy the notes the release script already publishes into the jar. In `pom.xml`, keeping whatever
+   resources the project already declares:
+
+   ```xml
+   <resources>
+       <resource>
+           <directory>src/main/resources</directory>
+       </resource>
+       <resource>
+           <directory>docs/release-notes</directory>
+           <targetPath>release-notes</targetPath>
+           <includes>
+               <include>v*.md</include>
+           </includes>
+       </resource>
+   </resources>
+   ```
+
+2. Hand them to the updater: `.releaseNotes(ReleaseNotes.bundledWith(Main.class))` on the
+   `AppUpdater.builder(...)`, with a class of the program's own jar (`import com.hamza.updater.ReleaseNotes;`).
+3. Optionally, a "What's new" menu item or About button: `updates.whatsNew()`. Leave it out when
+   `updater.releaseNotes().isEmpty()`.
+
+What to know and tell the user:
+
+- The first run after an update opens the window on every release the update brought, once. Nothing shows
+  on a first install, from the IDE, or for an update with no notes file - so a release without
+  `docs/release-notes/v<version>.md` is silent after the update as well as bare before it.
+- **The release that first carries this only starts remembering**: the update to it is not announced, the
+  ones after it are. Do not report that as a defect when trying it.
+- A program that would rather not open a window at the start passes `.onUpdated(news -> ...)` before
+  `start()`: it is called once an update with `news.version()`, `news.previous()`, `news.notes()`, and
+  `news.show()` opens the window when the person asks.
+- Verify the packaging, not only the IDE: after `mvn package`, `jar tf target/<program>.jar | grep
+  release-notes` must list the files. To see the window without two installs, run from the IDE once with
+  `-Djpackage.app-version=0.0.1`, close, and run again with `-Djpackage.app-version=<the pom's version>`:
+  the second run is "the first run after an update". The state is `ran=` in
+  `%LOCALAPPDATA%\<App name>-updates\state.properties`; delete that line to start over.
+- Only the jar the given class is in is read. A fat jar is fine; a program whose notes live elsewhere hands
+  them over with `ReleaseNotes.of(Map)`.
+
 ## Downloading ahead
 
 `.downloadInBackground(true)` on the `UpdatePrompt` fetches a release the program found on its own before
