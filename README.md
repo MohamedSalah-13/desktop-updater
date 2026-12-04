@@ -286,24 +286,45 @@ also says what is new **after** the update, when the customer opens the new vers
 release from a «What's new» button.
 
 The notes are the files the release script already publishes, `docs/release-notes/v<version>.md`. Copy them
-into the jar under `release-notes`:
+into the jar under `release-notes`, with a step of its own in the `pom.xml` of the module the program's
+jar is built from:
 
 ```xml
 <build>
-    <resources>
-        <resource>
-            <directory>src/main/resources</directory>
-        </resource>
-        <resource>
-            <directory>docs/release-notes</directory>
-            <targetPath>release-notes</targetPath>
-            <includes>
-                <include>v*.md</include>
-            </includes>
-        </resource>
-    </resources>
+    <plugins>
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <executions>
+                <execution>
+                    <id>release-notes</id>
+                    <phase>process-resources</phase>
+                    <goals>
+                        <goal>copy-resources</goal>
+                    </goals>
+                    <configuration>
+                        <outputDirectory>${project.build.outputDirectory}/release-notes</outputDirectory>
+                        <resources>
+                            <resource>
+                                <!-- In a module of a larger project: ${project.basedir}/../docs/release-notes -->
+                                <directory>${project.basedir}/docs/release-notes</directory>
+                                <includes>
+                                    <include>v*.md</include>
+                                </includes>
+                            </resource>
+                        </resources>
+                    </configuration>
+                </execution>
+            </executions>
+        </plugin>
+    </plugins>
 </build>
 ```
+
+**Do not add the folder to `<build><resources>` instead.** A `<resources>` block in a project replaces the
+one its parent declares, and Spring Boot's parent declares the one that fills in `@project.version@` and
+the like in `application.properties`: the notes would be copied and those values would stop being filled
+in, with nothing failing in the build.
 
 And hand them to the updater:
 
