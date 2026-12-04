@@ -378,26 +378,28 @@ function Invoke-SandboxTest {
     }
     # Before anything is copied: a secret must not be staged for a run that cannot start.
     [void](ConvertTo-SandboxCommand -Script (Split-Path -Leaf $GuestScript) -Argument $Argument)
+    $running = $script:Sandbox.Running
+    $step = [math]::Min(5, $script:Sandbox.PollSeconds)
+
+    # Before the folder is emptied: an open sandbox may be the one an earlier run left open on this very
+    # folder, still reading its installers and writing its logs.
+    $limit = (Get-Date).AddSeconds($script:Sandbox.BusySeconds)
+    while (@(& $running).Count) {
+        if ((Get-Date) -gt $limit) { throw 'A Windows Sandbox is still open. Close it and run again.' }
+        Wait-Seconds $step
+    }
+    # Its window goes before its virtual machine does, and a launch in between is refused too.
+    Wait-Seconds $script:Sandbox.SettleSeconds
 
     $run = New-SandboxWorkFolder -Path $WorkFolder -GuestScript $GuestScript -Item $Item -Secret $Secret
     $done = Join-Path $run.Out 'done.txt'
     $report = Join-Path $run.Out 'report.txt'
     $hostReport = Join-Path $run.Out 'host.txt'
-    $running = $script:Sandbox.Running
-    $step = [math]::Min(5, $script:Sandbox.PollSeconds)
 
     try {
         $command = ConvertTo-SandboxCommand -Script $run.Script -Argument $Argument
         Write-Utf8 $run.Configuration (New-SandboxConfiguration -InFolder $run.In -OutFolder $run.Out -Command $command `
                 -MemoryMB $MemoryMB -NoNetwork:$NoNetwork)
-
-        $limit = (Get-Date).AddSeconds($script:Sandbox.BusySeconds)
-        while (@(& $running).Count) {
-            if ((Get-Date) -gt $limit) { throw 'A Windows Sandbox is still open. Close it and run again.' }
-            Wait-Seconds $step
-        }
-        # Its window goes before its virtual machine does, and a launch in between is refused too.
-        Wait-Seconds $script:Sandbox.SettleSeconds
 
         if (-not $Quiet) {
             Write-Host "Starting Windows Sandbox for $($run.Script) (its window closes itself when the guest is done)" -ForegroundColor Cyan
@@ -466,7 +468,9 @@ function Invoke-SandboxTest {
     foreach ($line in $read.Lines) { $lines.Add($line) }
     $failures = New-Object System.Collections.Generic.List[string]
     foreach ($line in $read.Failures) { $failures.Add($line) }
-    if ($read.Passed + $read.Failed -eq 0) {
+    # Asked of the guest's report alone: a check made on this computer is no check of the installer.
+    $guest = Read-SandboxReport -Path $report
+    if ($guest.Passed + $guest.Failed -eq 0) {
         $nothing = 'FAIL  the guest made no check, so the run proved nothing'
         $lines.Add($nothing)
         $failures.Add($nothing)

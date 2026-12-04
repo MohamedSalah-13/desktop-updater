@@ -296,6 +296,31 @@ try {
         Assert-Like 'FAIL  the guest made no check*' @($result.Failures)[0] 'the failure'
     }
 
+    Test-Case 'a check made on this computer does not stand for a guest that checked nothing' {
+        Set-StandIn -With @{ Running = { if ($script:started) { return @('sandbox') }; return @() } }
+        $script:guestWrites = { param($out) Write-GuestReport $out 'note  started' -NotDone }
+        $step = {
+            param($run)
+            Add-SandboxHostCheck $run 'the program answers from outside' $true
+            Set-Content -LiteralPath (Join-Path $run.Out 'done.txt') -Value 'done'
+        }
+        $result = Invoke-SandboxTest -WorkFolder (Join-Path $root 'runs/host-only') -GuestScript $guestScript -WhileWaiting $step -Quiet
+        Assert-Equal 1 $result.Passed 'passed'
+        Assert-Equal 1 $result.Failed 'failed'
+        Assert-Like 'FAIL  the guest made no check*' @($result.Failures)[0] 'the failure'
+    }
+
+    Test-Case 'a sandbox still open is waited for before its folder is emptied' {
+        # An earlier run left the sandbox open on this folder; while it is, nothing there is touched.
+        $work = Join-Path $root 'runs/still-open'
+        $earlier = New-SandboxWorkFolder -Path $work -GuestScript $guestScript -Item $installer
+        $log = New-TestFile (Join-Path $earlier.Out 'install.log') 'the earlier run''s log'
+        Set-StandIn -With @{ Running = { @('the earlier sandbox') } }
+        Assert-Throws { Invoke-SandboxTest -WorkFolder $work -GuestScript $guestScript -Quiet } 'A Windows Sandbox is still open'
+        Assert-Equal $true (Test-Path -LiteralPath $log) 'the earlier run''s log'
+        Assert-Equal $true (Test-Path -LiteralPath (Join-Path $earlier.In 'My Program-1.2.0-setup.exe')) 'the earlier run''s installer'
+    }
+
     Test-Case 'a guest that says done with no report is an error' {
         Set-StandIn
         $script:guestWrites = { param($out) Set-Content -LiteralPath (Join-Path $out 'done.txt') -Value 'done' }
