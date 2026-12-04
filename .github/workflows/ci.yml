@@ -51,3 +51,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tools/tests/Packaging.Tests.ps1
+
+      # tools/Sandbox.psm1 starts Windows Sandbox, which no runner has: its tests hand it something that
+      # stands in for one, so they run everywhere the packaging tests do.
+      - name: Sandbox module tests in PowerShell 7
+        shell: pwsh
+        run: ./tools/tests/Sandbox.Tests.ps1
+
+      - name: Sandbox module tests in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tools/tests/Sandbox.Tests.ps1
