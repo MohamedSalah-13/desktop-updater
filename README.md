@@ -35,7 +35,8 @@ instead of each project carrying its own update code.
 - On Linux and macOS: downloads the installer for the system and processor, checks it, then opens it so the
   user finishes the installation.
 - Release and packaging tools: a release script that publishes what installed copies will find, a shared
-  PowerShell packaging module, and a reusable GitHub Actions workflow for Linux and macOS installers.
+  PowerShell packaging module, a module that tries an installer in Windows Sandbox, and a reusable GitHub
+  Actions workflow for Linux and macOS installers.
 - No third-party dependencies: `java.base` and the JavaFX your program already has. Java 21 or newer.
 
 ## What's New
@@ -573,6 +574,85 @@ It runs on Windows PowerShell 5.1 and on PowerShell 7 on all three systems, and 
 `tools/tests/Packaging.Tests.ps1` runs in CI on all three. The shared Linux and macOS workflow (above) fetches
 desktop-updater next to the build when given `desktop-updater-ref`: the same commit written in `uses:`,
 because a called workflow does not know the commit it was called from.
+
+### Trying the installer in Windows Sandbox
+
+A green build says nothing about the installation itself: whether the installer runs on a Windows that has
+never seen the program, what it leaves in the Start menu and in «Apps», whether the program opens for a
+person who is no administrator, whether a newer installer replaces an older install, and what the uninstall
+leaves behind. Windows Sandbox is a clean Windows that is thrown away when it closes, so every run starts
+from nothing and changes nothing on your computer.
+
+The work is two modules, found the same way as the release script:
+
+- `tools/Sandbox.psm1`, on your computer, is the half every program repeats: it stages the folder the sandbox
+  reads from, writes its configuration, waits until no other sandbox is open (only one runs at a time),
+  starts one, waits for the report, closes what is left of it and counts the checks.
+- `tools/SandboxGuest.psm1` is copied into the sandbox for the program's own **guest script**, which says
+  what must be true after the installer has run:
+
+```powershell
+Import-Module (Join-Path $PSScriptRoot 'SandboxGuest.psm1') -Force
+Invoke-SandboxGuest {
+    $code = Install-SandboxSetup -Path $setup -Kind Inno      # or JPackage
+    Add-SandboxCheck 'installed' ($code -eq 0) "exit=$code"
+    Add-SandboxCheck 'listed once in Apps' (@(Get-SandboxUninstallEntry 'My Program').Count -eq 1)
+}
+```
+
+In each project, copy `tools/sandbox.example.ps1` to `packaging/sandbox/test-in-sandbox.ps1`, and
+`tools/sandbox-guest.example.ps1` beside it as `guest.ps1`, and fill in the values at the top of each. The
+example installs, checks the folder, the entry in «Apps» and the Start menu shortcut, opens the program as a
+standard user, takes a picture, and uninstalls; with `-OldInstaller` it installs the older one first and this
+build's over it. Add the program's own checks: a service, a data folder an uninstall must leave.
+
+```powershell
+.\packaging\sandbox\test-in-sandbox.ps1                                                  # the newest installer
+.\packaging\sandbox\test-in-sandbox.ps1 -OldInstaller D:\old\MyProgram-1.0.0-setup.exe   # and an upgrade over it
+```
+
+The sandbox's window opens on your screen and closes itself when the guest is done. The report, the
+installer's logs and the picture stay in `target\sandbox\install\out`, and the script exits with 1 when a
+check failed.
+
+| In the guest script | What it does |
+| --- | --- |
+| `Invoke-SandboxGuest { … }` | Runs the checks, writes the report, says «done» and shuts the sandbox down |
+| `Add-SandboxCheck 'name' (condition) 'what was seen'` | One line of the report: PASS or FAIL. `Add-SandboxNote` writes a line that is no check |
+| `Install-SandboxSetup -Path … -Kind Inno` | Runs the installer with no questions and a log, and returns its exit code. `Inno` for Inno Setup, `JPackage` for jpackage's `.exe` and `.msi` |
+| `Uninstall-SandboxSetup 'My Program'` | Removes the program of that name the way its installer says to |
+| `Get-SandboxUninstallEntry 'My Program'` | Its entries in «Apps», for every user and for this one |
+| `Get-SandboxShortcut $program` | The shortcuts that open the program, in the Start menu, at startup and on the desktop |
+| `Start-SandboxAsStandardUser -Name … -Command …` | Runs commands as a person who is no administrator: the guest itself is one |
+| `Wait-SandboxUntil -Seconds 90 { … }` | Waits for a condition and returns whether it came to hold |
+| `Save-SandboxScreenshot 'program'` | A picture of the sandbox's screen: evidence, never a check |
+| `Test-SandboxPort`, `Get-SandboxListener`, `Get-SandboxServiceState`, `Get-SandboxBlockRule` | For a program with a server: who answers, who listens, a service's state, and the firewall rules that block |
+
+What the modules hold to:
+
+- A guest script runs only inside a sandbox. Anywhere else it is refused, and so is every function that
+  installs, removes or starts something: on your own computer it would do that to your computer.
+- A report with no check in it fails the run: a script that checked nothing proved nothing. An error in the
+  guest script is a failed check with its line, not a wait until the time limit.
+- A run past its time limit (`-TimeoutMinutes`, 30 by default) stops and leaves the sandbox open to look at.
+- A file given as `-Secret` (a token, a password file) reaches the sandbox in `C:\sandbox\in\secret` and is
+  deleted from the run's folder when the run ends, whatever happened.
+- `-WhileWaiting { … }` runs a step on your computer while the sandbox does, for what only the outside can
+  see (the program in the sandbox answering from the network, say); `Add-SandboxHostCheck` adds what it found
+  to the report.
+- The run's folder (`-WorkFolder`) is emptied before every run, so a folder that holds anything but an
+  earlier run is refused.
+- When `WindowsSandbox.exe` ends without opening a sandbox, it is started once more. That happened once, on the
+  first launch after a while, and the next launch worked.
+
+Tried on Windows 10 with two real installers: Cash Drawer's Inno Setup installer, version 0.2.1 and then 0.3.0
+over it (15 checks), and File Transfer's jpackage installer (10 checks). Each run took under three minutes.
+Not tried yet on Windows 11.
+
+Windows Sandbox is a feature of Windows 10 and 11 Pro: «Turn Windows features on or off», then «Windows
+Sandbox». The modules run on Windows PowerShell 5.1. No CI machine has a sandbox, so their test
+`tools/tests/Sandbox.Tests.ps1` hands the module something that stands in for one, and runs in CI on all
+three systems.
 
 ### With Claude Code
 

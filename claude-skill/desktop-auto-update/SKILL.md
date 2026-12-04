@@ -193,6 +193,40 @@ What the script cannot decide for the user:
 - A program that follows pre-releases (`.includePreReleases(true)`) publishes with `-PreRelease`; any
   other program's pre-releases are skipped by its updater.
 
+## Trying the installer on a clean Windows
+
+An update is an installer run over an older install, on a customer's Windows. Whether that works - the new
+installer replacing the old one instead of landing beside it, the program opening for a person who is no
+administrator, the uninstall - is not something a build can say. The library's `tools/Sandbox.psm1` tries it
+in Windows Sandbox, a clean Windows thrown away when it closes:
+
+1. Copy `tools/sandbox.example.ps1` to the project as `packaging/sandbox/test-in-sandbox.ps1`, and
+   `tools/sandbox-guest.example.ps1` beside it as `guest.ps1`. Fill in the values at the top of each: where
+   the installer is and what it is called, what made it (`Inno` or `JPackage`), the program's name in
+   "Apps", the path its shortcut opens and its process name. Take them from the packaging script and the
+   installer's own script, not from the example.
+2. Add the checks this program owes after an install: a service, a data folder the uninstall must leave. A
+   check is `Add-SandboxCheck 'name' (condition) 'what was seen'`.
+3. Build the installer, then run `.\packaging\sandbox\test-in-sandbox.ps1`; with
+   `-OldInstaller <an older release's installer>` it installs that first and this build's over it, which is
+   the update's own path.
+
+Things to know before running it:
+
+- **It opens a window on the user's screen** for several minutes, and only one sandbox runs at a time. Ask
+  before each run.
+- It needs Windows 10 or 11 Pro with the Windows Sandbox feature turned on; the script says so when it is
+  not.
+- The guest script installs and removes programs. It refuses to run outside a sandbox; do not work around
+  that to "try it quickly" on the user's computer.
+- The guest is an administrator. What a customer can do is checked through
+  `Start-SandboxAsStandardUser`, never by starting the program from the guest directly.
+- The report, the installer's logs and a picture are in `target\sandbox\install\out`. A failed check there
+  is the answer; a picture is evidence and not a check. Look at the picture anyway: it shows whether the
+  program's window really opened.
+- It has been tried on Windows 10 only, with an Inno Setup installer (an upgrade) and a jpackage one. Say so
+  if the user is on Windows 11.
+
 ## Required updates
 
 A release that breaks compatibility - a new wire protocol, a database older copies cannot open, a security

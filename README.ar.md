@@ -31,8 +31,8 @@
 - على Windows: تغلق البرنامج، تشغّل المثبّت بصمت، ثم تفتح البرنامج من جديد. أو تضع مجلد البرنامج الجديد
   من ملف zip مكان القديم، لبرنامج يُوزَّع بلا مثبّت.
 - على Linux و macOS: تنزّل المثبّت الخاص بالنظام والمعالج وتتحقق منه ثم تفتحه ليكمل المستخدم التثبيت.
-- أدوات للنشر والتحزيم: سكربت إصدار ينشر ما ستجده النسخ المثبّتة، ووحدة PowerShell مشتركة للتحزيم، و workflow
-  مشترك في GitHub Actions لمثبّتات Linux و macOS.
+- أدوات للنشر والتحزيم: سكربت إصدار ينشر ما ستجده النسخ المثبّتة، ووحدة PowerShell مشتركة للتحزيم، ووحدة تجرّب
+  المثبّت في Windows Sandbox، و workflow مشترك في GitHub Actions لمثبّتات Linux و macOS.
 - بلا اعتماديات خارجية: `java.base` و JavaFX الموجود في برنامجك فقط. Java 21 فأحدث.
 
 ## ما الجديد
@@ -588,6 +588,88 @@ Import-Module (Join-Path $updaterHome 'tools/Packaging.psm1') -Force
 `tools/tests/Packaging.Tests.ps1` يعمل في CI على الثلاثة. الـ workflow المشترك لـ Linux و macOS (أعلاه) يجلب
 desktop-updater بجوار البناء حين يُعطى `desktop-updater-ref`: الـ commit نفسه المكتوب في `uses:`، لأن الـ workflow
 المستدعى لا يعرف الـ commit الذي استُدعي منه.
+
+### تجربة المثبّت في Windows Sandbox
+
+البناء الأخضر لا يقول شيئًا عن التثبيت نفسه: هل يعمل المثبّت على Windows لم يرَ البرنامج من قبل، وماذا يترك في
+قائمة «ابدأ» وفي «التطبيقات»، وهل يفتح البرنامج لشخص ليس مسؤولًا عن الجهاز، وهل يحل المثبّت الأحدث محل
+تثبيت أقدم، وماذا تترك إزالة التثبيت. Windows Sandbox نسخة Windows نظيفة تُرمى عند إغلاقها، فكل تجربة تبدأ
+من لا شيء ولا تغيّر شيئًا في جهازك.
+
+العمل وحدتان، تُوجدان كما يُوجد سكربت الإصدار:
+
+- `tools/Sandbox.psm1`، على جهازك، هي النصف الذي يكرره كل برنامج: تجهّز المجلد الذي يقرأ منه الـ Sandbox، وتكتب
+  ملف إعداده، وتنتظر حتى لا يكون Sandbox آخر مفتوحًا (لا يعمل إلا واحد في المرة)، وتشغّل واحدًا، وتنتظر
+  التقرير، وتغلق ما بقي منه، وتعدّ الفحوص.
+- `tools/SandboxGuest.psm1` تُنسخ إلى داخل الـ Sandbox من أجل **سكربت الضيف** الخاص بالبرنامج، وهو الذي يقول ما
+  الذي يجب أن يصح بعد تشغيل المثبّت:
+
+<div dir="ltr">
+
+```powershell
+Import-Module (Join-Path $PSScriptRoot 'SandboxGuest.psm1') -Force
+Invoke-SandboxGuest {
+    $code = Install-SandboxSetup -Path $setup -Kind Inno      # or JPackage
+    Add-SandboxCheck 'installed' ($code -eq 0) "exit=$code"
+    Add-SandboxCheck 'listed once in Apps' (@(Get-SandboxUninstallEntry 'My Program').Count -eq 1)
+}
+```
+
+</div>
+
+في كل مشروع، انسخ `tools/sandbox.example.ps1` إلى `packaging/sandbox/test-in-sandbox.ps1`، وانسخ
+`tools/sandbox-guest.example.ps1` بجواره باسم `guest.ps1`، واملأ القيم في أعلى كل منهما. المثال يثبّت البرنامج،
+ويفحص مجلده وسطره في «التطبيقات» واختصاره في قائمة «ابدأ»، ويفتحه بمستخدم عادي، ويأخذ صورة، ثم يزيل
+التثبيت. ومع `-OldInstaller` يثبّت الأقدم أولًا ثم مثبّت هذا البناء فوقه. أضف فحوص برنامجك: خدمة، أو مجلد
+بيانات يجب أن تتركه الإزالة.
+
+<div dir="ltr">
+
+```powershell
+.\packaging\sandbox\test-in-sandbox.ps1                                                  # the newest installer
+.\packaging\sandbox\test-in-sandbox.ps1 -OldInstaller D:\old\MyProgram-1.0.0-setup.exe   # and an upgrade over it
+```
+
+</div>
+
+نافذة الـ Sandbox تُفتح على شاشتك وتُغلق وحدها حين ينتهي الضيف. التقرير وسجلات المثبّت والصورة تبقى في
+`target\sandbox\install\out`، والسكربت يخرج بـ 1 إن فشل فحص.
+
+| في سكربت الضيف | ما تفعله |
+| --- | --- |
+| `Invoke-SandboxGuest { … }` | تشغّل الفحوص، وتكتب التقرير، وتقول «انتهيت»، وتطفئ الـ Sandbox |
+| `Add-SandboxCheck 'name' (condition) 'what was seen'` | سطر في التقرير: PASS أو FAIL. و `Add-SandboxNote` تكتب سطرًا ليس فحصًا |
+| `Install-SandboxSetup -Path … -Kind Inno` | تشغّل المثبّت بلا أسئلة ومع سجل، وترجع رمز خروجه. `Inno` لـ Inno Setup، و `JPackage` لملفات jpackage: `.exe` و `.msi` |
+| `Uninstall-SandboxSetup 'My Program'` | تزيل البرنامج بهذا الاسم بالطريقة التي يقولها مثبّته |
+| `Get-SandboxUninstallEntry 'My Program'` | سطوره في «التطبيقات»، لكل المستخدمين ولهذا المستخدم |
+| `Get-SandboxShortcut $program` | الاختصارات التي تفتح البرنامج: في قائمة «ابدأ»، وعند بدء التشغيل، وعلى سطح المكتب |
+| `Start-SandboxAsStandardUser -Name … -Command …` | تشغّل أوامر بمستخدم ليس مسؤولًا: الضيف نفسه مسؤول |
+| `Wait-SandboxUntil -Seconds 90 { … }` | تنتظر شرطًا وترجع هل تحقق |
+| `Save-SandboxScreenshot 'program'` | صورة لشاشة الـ Sandbox: دليل لا فحص |
+| `Test-SandboxPort` و `Get-SandboxListener` و `Get-SandboxServiceState` و `Get-SandboxBlockRule` | لبرنامج فيه خادم: من يجيب، ومن يستمع، وحالة خدمة، وقواعد الجدار الناري التي تمنع |
+
+ما تلتزم به الوحدتان:
+
+- سكربت الضيف لا يعمل إلا داخل Sandbox. في أي مكان آخر يُرفض، ومعه كل دالة تثبّت أو تزيل أو تشغّل شيئًا: على
+  جهازك كانت ستفعل ذلك بجهازك.
+- تقرير بلا أي فحص يُفشل التجربة: سكربت لم يفحص شيئًا لم يثبت شيئًا. وخطأ في سكربت الضيف يصير فحصًا فاشلًا
+  مع رقم سطره، لا انتظارًا حتى انتهاء المهلة.
+- تجربة تجاوزت مهلتها (`-TimeoutMinutes`، 30 دقيقة إن لم تُحدَّد) تتوقف وتترك الـ Sandbox مفتوحًا لتنظر فيه.
+- ملف يُعطى بـ `-Secret` (رمز أو ملف كلمة مرور) يصل إلى الـ Sandbox في `C:\sandbox\in\secret`، ويُحذف من مجلد
+  التجربة حين تنتهي، مهما حدث.
+- `-WhileWaiting { … }` تشغّل خطوة على جهازك أثناء عمل الـ Sandbox، لما لا يراه إلا الخارج (كأن يجيب البرنامج
+  داخل الـ Sandbox من الشبكة)، و `Add-SandboxHostCheck` تضيف ما وجدته إلى التقرير.
+- مجلد التجربة (`-WorkFolder`) يُفرَّغ قبل كل تجربة، فمجلد فيه شيء غير تجربة سابقة يُرفض.
+- إذا انتهى `WindowsSandbox.exe` دون أن يفتح Sandbox، يُشغَّل مرة أخرى. حدث هذا مرة واحدة في أول تشغيل بعد فترة،
+  ونجح التشغيل التالي.
+
+جُرّبت على Windows 10 بمثبّتين حقيقيين: مثبّت Cash Drawer المصنوع بـ Inno Setup، الإصدار 0.2.1 ثم 0.3.0 فوقه
+(15 فحصًا)، ومثبّت File Transfer المصنوع بـ jpackage (10 فحوص). أخذت كل تجربة أقل من ثلاث دقائق. لم تُجرَّب
+بعد على Windows 11.
+
+Windows Sandbox ميزة في Windows 10 و 11 Pro: «تشغيل ميزات Windows أو إيقافها»، ثم «Windows Sandbox». الوحدتان
+تعملان على Windows PowerShell 5.1. ولا يوجد Sandbox على أي جهاز CI، فاختبارهما `tools/tests/Sandbox.Tests.ps1`
+يعطي الوحدة ما يقوم مقام الـ Sandbox، ويعمل في CI على الأنظمة الثلاثة.
 
 ### مع Claude Code
 
