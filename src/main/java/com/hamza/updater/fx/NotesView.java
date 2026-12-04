@@ -27,6 +27,17 @@ final class NotesView {
 
     /** @param open what a pressed link does with its address */
     static ScrollPane of(String markdown, Consumer<String> open) {
+        ScrollPane scroll = new ScrollPane(column(markdown, open));
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setPrefViewportWidth(430);
+        scroll.setPrefViewportHeight(200);
+        scroll.setMaxHeight(300);
+        return scroll;
+    }
+
+    /** The notes alone, as tall as they are: for a window that scrolls several releases together. */
+    static VBox column(String markdown, Consumer<String> open) {
         Label ink = new Label();
         ink.setManaged(false);
         ink.setVisible(false);
@@ -39,14 +50,7 @@ final class NotesView {
         for (Notes.Block block : Notes.read(markdown)) {
             column.getChildren().add(node(block, ink, open));
         }
-
-        ScrollPane scroll = new ScrollPane(column);
-        scroll.setFitToWidth(true);
-        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        scroll.setPrefViewportWidth(430);
-        scroll.setPrefViewportHeight(200);
-        scroll.setMaxHeight(300);
-        return scroll;
+        return column;
     }
 
     private static Node node(Notes.Block block, Label ink, Consumer<String> open) {

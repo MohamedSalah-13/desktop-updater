@@ -24,6 +24,8 @@ instead of each project carrying its own update code.
   repositories.
 - Shows the customer a window in Arabic or English: the new version, what's new, and
   «Update now / Later / Skip this version».
+- After the update, the first run of the new version says what it brought, from the release notes the
+  program carries with it, and a «What's new» button lists every release.
 - Downloads the installer with a progress bar, and resumes an interrupted download where it stopped.
 - Checks the size and **SHA-256** before running any file, and optionally an **Ed25519 signature** made with
   your own key.
@@ -37,6 +39,15 @@ instead of each project carrying its own update code.
 - No third-party dependencies: `java.base` and the JavaFX your program already has. Java 21 or newer.
 
 ## What's New
+
+### v0.7.0
+
+- **«What's new» after an update.** A program that carries its release notes
+  (`.releaseNotes(ReleaseNotes.bundledWith(Main.class))`) opens «What's new» on the first run after an
+  update, on every release the update brought. `updates.whatsNew()` lists all releases for a menu or an
+  About window, and `updates.onUpdated(news -> ...)` hands the update to the program to say its own way.
+  The notes are the `docs/release-notes/v<version>.md` files the release script already publishes, copied
+  into the jar. Programs that pass no notes see no change.
 
 ### v0.6.2
 
@@ -125,7 +136,7 @@ permission, open an issue in this repository.
 <dependency>
     <groupId>com.github.MohamedSalah-13</groupId>
     <artifactId>desktop-updater</artifactId>
-    <version>v0.6.2</version>
+    <version>v0.7.0</version>
 </dependency>
 ```
 
@@ -195,6 +206,9 @@ mvn verify
 | An immediate silent check (for example when the server rejects the version) | `updates.checkQuietly()` |
 | Download the release in the background, then show «ready to install» | `updates.downloadInBackground(true)` |
 | Announce a release in the program's own way (a card, a badge) instead of the window | `updates.onAvailable(found -> ...)` |
+| Say what is new after an update | `AppUpdater.builder(...).releaseNotes(ReleaseNotes.bundledWith(Main.class))` |
+| A «What's new» button that lists every release | `updates.whatsNew()` |
+| Say an installed update in the program's own way instead of the window | `updates.onUpdated(news -> ...)` |
 | Accept only releases signed with your key | `AppUpdater.builder(...).signedBy("...")` |
 | No JavaFX window | `updater.check()`, then `download(...)`, then `install(...)` from a background thread |
 
@@ -264,6 +278,70 @@ updates = UpdatePrompt.create(updater, stage)
   run. `found` also carries `current()`, `required()`, `ready()` (downloaded ahead), `notes()` and `page()`.
 - A required release is announced and opens the window as well, so nobody misses it.
 - «Check for updates» (`checkNow()`) still answers with the window.
+
+### «What's new» after an update
+
+The update window shows a release's notes before it is installed. A program that carries its notes with it
+also says what is new **after** the update, when the customer opens the new version, and can list every
+release from a «What's new» button.
+
+The notes are the files the release script already publishes, `docs/release-notes/v<version>.md`. Copy them
+into the jar under `release-notes`:
+
+```xml
+<build>
+    <resources>
+        <resource>
+            <directory>src/main/resources</directory>
+        </resource>
+        <resource>
+            <directory>docs/release-notes</directory>
+            <targetPath>release-notes</targetPath>
+            <includes>
+                <include>v*.md</include>
+            </includes>
+        </resource>
+    </resources>
+</build>
+```
+
+And hand them to the updater:
+
+```java
+AppUpdater updater = AppUpdater.builder("File Transfer")
+        .source(ReleaseSource.github("MohamedSalah-13/file-transfer").asset("*-setup.exe"))
+        .releaseNotes(ReleaseNotes.bundledWith(Main.class))   // a class of the program's own jar
+        .build();
+
+whatsNewItem.setOnAction(e -> updates.whatsNew());            // a «What's new» item in a menu
+```
+
+- The first run after an update opens «What's new» on what the update brought: every release after the
+  version the customer had, newest first. An update from 2.3 to 2.6 shows 2.6, 2.5 and 2.4. It is shown
+  once: the next start says nothing.
+- Nothing is shown on a first install, for a copy run from the IDE, or for an update the program carries no
+  notes for. The window is not modal, so the program stays usable behind it.
+- **The first release of a program that takes this in only starts remembering.** The library learns which
+  version ran from that release on, so the update *to* it is not announced; the ones after it are.
+- `updates.whatsNew()` opens the same window on every release up to the running one, the newest open.
+  `updater.releaseNotes().isEmpty()` says whether there is anything to show, to leave the button out.
+- To say it in the program's own way instead of a window at the start, pass `onUpdated` before `start()`:
+
+  ```java
+  updates.onUpdated(news -> {
+      card.setText("Updated to version " + news.version());
+      readButton.setOnAction(e -> news.show());     // the «What's new» window, for this update
+      card.setVisible(true);
+  });
+  ```
+
+  It is called once an update, on the JavaFX thread. `news` carries `version()`, `previous()` and `notes()`.
+- A file whose name is not a version is passed over, HTML comments such as `<!-- update: required -->` are
+  not shown, and notes written ahead of their release are not shown by a copy older than it.
+- Only the jar the given class is in is read, so a library's own notes are never taken for the program's.
+  A program linked into its own Java runtime (`jlink`) is read from the runtime image; that road was not
+  tried on a real program. A program that reads its notes another way hands them over with
+  `ReleaseNotes.of(Map.of("v2.5.0.md", text, ...))`.
 
 ### Signing releases
 

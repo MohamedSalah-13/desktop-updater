@@ -5,6 +5,7 @@ import com.hamza.updater.CheckResult;
 import com.hamza.updater.Download;
 import com.hamza.updater.Os;
 import com.hamza.updater.Release;
+import com.hamza.updater.ReleaseNotes;
 import com.hamza.updater.Version;
 import javafx.application.Platform;
 import javafx.beans.value.ChangeListener;
@@ -17,7 +18,10 @@ import javafx.scene.control.Dialog;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import javafx.stage.Modality;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 
@@ -52,11 +56,18 @@ import java.util.function.Consumer;
  * answers. While the program's window is hidden - in the tray - the announcement waits for it to be shown.
  * A program that announces releases its own way - a card in a side bar - says so with {@link #onAvailable}.
  *
+ * <p>A program that carries its releases' notes ({@link AppUpdater.Builder#releaseNotes}) also tells what is
+ * new once an update is installed: the first run after it opens "What's new" on what the update brought, or
+ * hands it to {@link #onUpdated}. {@link #whatsNew} lists every release, for a menu or an About window.
+ *
  * <p>Every method is called on the JavaFX thread; the network is never touched on it.
  */
 public final class UpdatePrompt {
 
     private static final Duration FIRST_LOOK = Duration.ofSeconds(8);
+
+    /** After an update over many releases, the newest few are open and the rest wait folded. */
+    private static final int OPENED_AFTER_UPDATE = 3;
 
     private final AppUpdater updater;
     private final Window owner;
@@ -66,12 +77,15 @@ public final class UpdatePrompt {
     private boolean enforce;
     private boolean ahead;
     private Consumer<Announcement> announcer;
+    private Consumer<WhatsNew> newsAnnouncer;
 
     private ScheduledExecutorService background;
     private boolean showing;
     private boolean checking;
     private Version declined;
     private ChangeListener<Boolean> whenShown;
+    private ChangeListener<Boolean> whenShownForNews;
+    private Dialog<ButtonType> news;
 
     private UpdatePrompt(AppUpdater updater, Window owner) {
         this.updater = Objects.requireNonNull(updater);
@@ -145,11 +159,42 @@ public final class UpdatePrompt {
         return this;
     }
 
-    /** Starts looking: once shortly after now, then at every interval, until {@link #stop}. */
+    /**
+     * Hands an update this run is the first since to the program instead of opening "What's new", so that
+     * it can say it its own way and open the window when the person asks ({@link WhatsNew#show}). Called
+     * once an update, on the JavaFX thread, shortly after {@link #start} - also for a program that carries
+     * no notes for the releases the update brought. Call before {@link #start}.
+     */
+    public UpdatePrompt onUpdated(Consumer<WhatsNew> announcer) {
+        this.newsAnnouncer = Objects.requireNonNull(announcer);
+        return this;
+    }
+
+    /**
+     * Starts looking: once shortly after now, then at every interval, until {@link #stop}. A first run
+     * after an update also tells what the update brought.
+     */
     public UpdatePrompt start() {
+        Platform.runLater(this::tellOfUpdate);
         background().scheduleWithFixedDelay(this::lookQuietly, FIRST_LOOK.toMillis(), interval.toMillis(),
                 TimeUnit.MILLISECONDS);
         return this;
+    }
+
+    /**
+     * Opens "What's new" on every release the program carries notes for, the newest open - for a "What's
+     * new" item in a menu or a button in an About window. A program that carries none is told so; ask
+     * {@code updater.releaseNotes().isEmpty()} to leave the button out instead.
+     */
+    public void whatsNew() {
+        ReleaseNotes carried = updater.releaseNotes();
+        // Notes written ahead of their release are not this copy's news yet.
+        List<ReleaseNotes.Note> notes = updater.currentVersion().map(carried::upTo).orElseGet(carried::all);
+        if (notes.isEmpty()) {
+            message(Alert.AlertType.INFORMATION, texts.noNotes(), "");
+            return;
+        }
+        openNews(texts.historyHeader().formatted(updater.appName()), "", notes, 1);
     }
 
     /** Looks now and answers whatever it finds - for a "Check for updates" button. */
@@ -252,6 +297,82 @@ public final class UpdatePrompt {
             }
         }
         offer(available, ready);
+    }
+
+    /**
+     * The first run after an update: what it brought is told once, on a window that is shown, and never on
+     * a first run - nobody ran anything before it.
+     */
+    private void tellOfUpdate() {
+        Optional<Version> before = updater.updatedFrom();
+        if (before.isEmpty()) {
+            // Nothing to tell, and the next update is measured from this version.
+            updater.rememberRun();
+            return;
+        }
+        if (owner != null && !owner.isShowing()) {
+            if (whenShownForNews == null) {
+                whenShownForNews = (property, was, shown) -> {
+                    if (shown) {
+                        owner.showingProperty().removeListener(whenShownForNews);
+                        whenShownForNews = null;
+                        Platform.runLater(this::tellOfUpdate);
+                    }
+                };
+                owner.showingProperty().addListener(whenShownForNews);
+            }
+            return;
+        }
+        Version now = updater.currentVersion().orElseThrow();
+        WhatsNew found = new WhatsNew(this, before.get(), now, updater.releaseNotes().between(before.get(), now));
+        // Told from here on: the same update is not news at the next start.
+        updater.rememberRun();
+        if (newsAnnouncer != null) {
+            newsAnnouncer.accept(found);
+        } else {
+            showNews(found);
+        }
+    }
+
+    /** "What's new" on what an update brought; nothing for an update the program carries no notes for. */
+    void showNews(WhatsNew found) {
+        if (found.notes().isEmpty()) {
+            return;
+        }
+        openNews(texts.updatedHeader().formatted(found.version(), updater.appName()),
+                texts.updatedFrom().formatted(found.previous()), found.notes(),
+                Math.min(found.notes().size(), OPENED_AFTER_UPDATE));
+    }
+
+    /** @param opened how many of the newest releases start open */
+    private void openNews(String header, String detail, List<ReleaseNotes.Note> notes, int opened) {
+        if (news != null) {
+            news.close();
+        }
+        ButtonType close = new ButtonType(texts.close(), ButtonBar.ButtonData.CANCEL_CLOSE);
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle(texts.newsTitle());
+        dialog.setHeaderText(header);
+        VBox content = new VBox(8);
+        if (!detail.isBlank()) {
+            content.getChildren().add(wrapped(detail));
+        }
+        ScrollPane releases = WhatsNewPane.of(texts, notes, updater.currentVersion(), opened, UpdatePrompt::open);
+        VBox.setVgrow(releases, Priority.ALWAYS);
+        content.getChildren().add(releases);
+        dialog.getDialogPane().setContent(content);
+        dialog.getDialogPane().getButtonTypes().setAll(close);
+        // Read beside the work, not instead of it: the program stays usable behind this window.
+        dialog.initModality(Modality.NONE);
+        dialog.setResizable(true);
+        dress(dialog);
+        dialog.setOnHidden(hidden -> {
+            if (news == dialog) {
+                news = null;
+            }
+        });
+        news = dialog;
+        dialog.show();
     }
 
     /** The window for a release the program announced, when the person asks for it. */

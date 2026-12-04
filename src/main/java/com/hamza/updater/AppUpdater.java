@@ -50,6 +50,7 @@ public final class AppUpdater {
     private final ReentrantLock downloading = new ReentrantLock();
     private final Os os;
     private final InstallerLaunch.Starter opener;
+    private final ReleaseNotes releaseNotes;
 
     /** One GET of a signature file, as text. */
     @FunctionalInterface
@@ -71,6 +72,7 @@ public final class AppUpdater {
         this.relaunch = builder.relaunch;
         this.download = builder.download;
         this.launch = builder.launch;
+        this.releaseNotes = builder.releaseNotes;
     }
 
     /** @param appName the program's name, as a person knows it; it names the window and the updates folder */
@@ -218,13 +220,55 @@ public final class AppUpdater {
         state.setProperty("skipped", version.toString());
         // An installer fetched ahead of the question is of no use to somebody who said no.
         download.clear(folder);
+        // Not saved: the release is announced again at the next start, which is all that is lost.
+        save(state);
+    }
+
+    /** The notes of this program's own releases; {@link ReleaseNotes#none()} for a program that carries none. */
+    public ReleaseNotes releaseNotes() {
+        return releaseNotes;
+    }
+
+    /**
+     * The version this copy ran before this one, when this is its first run since an update - what "What's
+     * new" starts from. Empty when nothing changed, on a first run (nobody ran anything before it), after a
+     * step back to an older version, and for a copy without a version.
+     *
+     * <p>It goes on answering until {@link #rememberRun}, so an update whose news nobody was shown - the
+     * program was closed first - is told at the next start.
+     */
+    public Optional<Version> updatedFrom() {
+        if (current.isEmpty()) {
+            return Optional.empty();
+        }
+        return Version.parse(state().getProperty("ran")).filter(before -> current.get().isNewerThan(before));
+    }
+
+    /**
+     * Remembers that this version ran, which ends {@link #updatedFrom} for it. Called once the person was
+     * told of the update, and on a run that has nothing to tell. A copy without a version remembers nothing.
+     */
+    public void rememberRun() {
+        if (current.isEmpty()) {
+            return;
+        }
+        Properties state = state();
+        String running = current.get().toString();
+        if (!running.equals(state.getProperty("ran"))) {
+            state.setProperty("ran", running);
+            // Not saved: the update is told once more at the next start, which is all that is lost.
+            save(state);
+        }
+    }
+
+    private void save(Properties state) {
         try {
             Files.createDirectories(folder);
             try (OutputStream out = Files.newOutputStream(stateFile())) {
                 state.store(out, null);
             }
         } catch (IOException notSaved) {
-            // The release is announced again at the next start, which is all that is lost.
+            // What was to be remembered is asked again at the next start.
         }
     }
 
@@ -266,6 +310,7 @@ public final class AppUpdater {
         private InstallerLaunch launch = new InstallerLaunch();
         private Supplier<List<String>> alongside = InstallerLaunch::runningAlongside;
         private Optional<String> publicKey = Optional.empty();
+        private ReleaseNotes releaseNotes = ReleaseNotes.none();
         private Os os = Os.current();
         private InstallerLaunch.Starter opener = command -> new ProcessBuilder(command)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -349,6 +394,16 @@ public final class AppUpdater {
                 throw new IllegalArgumentException("Not a public key from ReleaseSignature keygen");
             }
             this.publicKey = Optional.of(publicKey.strip());
+            return this;
+        }
+
+        /**
+         * The notes of the program's own releases, which it carries with it - most often
+         * {@link ReleaseNotes#bundledWith(Class)}. With them the program tells what is new once an update is
+         * installed, and can list its releases; without them it says nothing after an update.
+         */
+        public Builder releaseNotes(ReleaseNotes notes) {
+            this.releaseNotes = Objects.requireNonNull(notes);
             return this;
         }
 

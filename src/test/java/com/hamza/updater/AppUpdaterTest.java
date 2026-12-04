@@ -104,6 +104,73 @@ class AppUpdaterTest {
     }
 
     @Test
+    void aFirstRunIsNoUpdate() {
+        AppUpdater first = updater("2.5.0", Optional::empty);
+        assertEquals(Optional.empty(), first.updatedFrom(), "nobody ran anything before it");
+        first.rememberRun();
+        assertEquals(Optional.empty(), updater("2.5.0", Optional::empty).updatedFrom(), "the same version again");
+    }
+
+    @Test
+    void theRunAfterAnUpdateSaysWhatRanBeforeUntilItIsRemembered() {
+        updater("2.4.0", Optional::empty).rememberRun();
+
+        AppUpdater updated = updater("2.5.0", Optional::empty);
+        assertEquals(Optional.of(Version.of("2.4.0")), updated.updatedFrom());
+        assertEquals(Optional.of(Version.of("2.4.0")), updater("2.5.0", Optional::empty).updatedFrom(),
+                "closed before anybody was told: the next start still says it");
+
+        updated.rememberRun();
+        assertEquals(Optional.empty(), updated.updatedFrom());
+        assertEquals(Optional.empty(), updater("2.5.0", Optional::empty).updatedFrom());
+    }
+
+    @Test
+    void aStepBackToAnOlderVersionIsNoUpdate() {
+        updater("2.6.0", Optional::empty).rememberRun();
+
+        AppUpdater older = updater("2.5.0", Optional::empty);
+        assertEquals(Optional.empty(), older.updatedFrom());
+        older.rememberRun();
+        assertEquals(Optional.of(Version.of("2.5.0")), updater("2.6.0", Optional::empty).updatedFrom(),
+                "and the way forward again is an update from the older one");
+    }
+
+    @Test
+    void aCopyWithoutAVersionRemembersNothing() {
+        updater("2.4.0", Optional::empty).rememberRun();
+
+        AppUpdater development = updater("dev", Optional::empty);
+        assertEquals(Optional.empty(), development.updatedFrom());
+        development.rememberRun();
+        assertEquals(Optional.of(Version.of("2.4.0")), updater("2.5.0", Optional::empty).updatedFrom(),
+                "a build from the IDE did not write over what the installed copy ran");
+    }
+
+    @Test
+    void whatRanAndWhatWasSkippedAreKeptSideBySide() {
+        AppUpdater updater = updater("2.4.0", Optional::empty);
+        updater.rememberRun();
+        updater.skip(Version.of("2.5.0"));
+        assertTrue(updater.isSkipped(Version.of("2.5.0")));
+        assertEquals(Optional.of(Version.of("2.4.0")), updater("2.6.0", Optional::empty).updatedFrom(),
+                "skipping a release did not forget what ran");
+
+        updater("2.6.0", Optional::empty).rememberRun();
+        assertTrue(updater("2.6.0", Optional::empty).isSkipped(Version.of("2.5.0")),
+                "remembering a run did not forget what was skipped");
+    }
+
+    @Test
+    void aProgramCarriesTheNotesItWasGiven() {
+        assertTrue(updater("2.4.0", Optional::empty).releaseNotes().isEmpty(), "none unless said");
+        ReleaseNotes notes = ReleaseNotes.of(java.util.Map.of("v2.4.0.md", "Faster"));
+        AppUpdater updater = AppUpdater.builder("App").currentVersion("2.4.0").source(Optional::empty).folder(folder)
+                .releaseNotes(notes).build();
+        assertEquals(notes, updater.releaseNotes());
+    }
+
+    @Test
     void installHandsTheInstallerToTheScript() throws IOException {
         Path installer = Files.write(folder.resolve("App-setup.exe"), new byte[10]);
         List<List<String>> started = new ArrayList<>();
