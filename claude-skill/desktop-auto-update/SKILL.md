@@ -229,23 +229,40 @@ The update window shows a release's notes before it is installed. From v0.7.0 a 
 is new on the first run after the update, and list every release from a "What's new" item - useful when the
 user asks for "ما الجديد بعد التحديث", a changelog window, or a "What's new" button in About. Three edits:
 
-1. Copy the notes the release script already publishes into the jar. In `pom.xml`, keeping whatever
-   resources the project already declares:
+1. Copy the notes the release script already publishes into the jar, with a step of its own in the
+   `pom.xml` of the module the program's jar is built from:
 
    ```xml
-   <resources>
-       <resource>
-           <directory>src/main/resources</directory>
-       </resource>
-       <resource>
-           <directory>docs/release-notes</directory>
-           <targetPath>release-notes</targetPath>
-           <includes>
-               <include>v*.md</include>
-           </includes>
-       </resource>
-   </resources>
+   <plugin>
+       <groupId>org.apache.maven.plugins</groupId>
+       <artifactId>maven-resources-plugin</artifactId>
+       <executions>
+           <execution>
+               <id>release-notes</id>
+               <phase>process-resources</phase>
+               <goals>
+                   <goal>copy-resources</goal>
+               </goals>
+               <configuration>
+                   <outputDirectory>${project.build.outputDirectory}/release-notes</outputDirectory>
+                   <resources>
+                       <resource>
+                           <!-- In a module of a larger project: ${project.basedir}/../docs/release-notes -->
+                           <directory>${project.basedir}/docs/release-notes</directory>
+                           <includes>
+                               <include>v*.md</include>
+                           </includes>
+                       </resource>
+                   </resources>
+               </configuration>
+           </execution>
+       </executions>
+   </plugin>
    ```
+
+   Never add the folder to `<build><resources>` instead: that block replaces the parent's, and with
+   `spring-boot-starter-parent` the `@project.version@` values in `application.properties` then stop being
+   filled in, silently. Naqlat is wired this way (`desktop/pom.xml`).
 
 2. Hand them to the updater: `.releaseNotes(ReleaseNotes.bundledWith(Main.class))` on the
    `AppUpdater.builder(...)`, with a class of the program's own jar (`import com.hamza.updater.ReleaseNotes;`).

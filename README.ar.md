@@ -287,28 +287,47 @@ updates = UpdatePrompt.create(updater, stage)
 التحديث أيضًا، حين يفتح العميل الإصدار الجديد، ويسرد كل الإصدارات من زر «ما الجديد».
 
 الملاحظات هي الملفات التي ينشرها سكربت الإصدار أصلًا، `docs/release-notes/v<version>.md`. انسخها داخل الـ jar
-تحت `release-notes`:
+تحت `release-notes`، بخطوة خاصة بها في `pom.xml` الموديول الذي يُبنى منه jar البرنامج:
 
 <div dir="ltr">
 
 ```xml
 <build>
-    <resources>
-        <resource>
-            <directory>src/main/resources</directory>
-        </resource>
-        <resource>
-            <directory>docs/release-notes</directory>
-            <targetPath>release-notes</targetPath>
-            <includes>
-                <include>v*.md</include>
-            </includes>
-        </resource>
-    </resources>
+    <plugins>
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <executions>
+                <execution>
+                    <id>release-notes</id>
+                    <phase>process-resources</phase>
+                    <goals>
+                        <goal>copy-resources</goal>
+                    </goals>
+                    <configuration>
+                        <outputDirectory>${project.build.outputDirectory}/release-notes</outputDirectory>
+                        <resources>
+                            <resource>
+                                <!-- في موديول داخل مشروع أكبر: ${project.basedir}/../docs/release-notes -->
+                                <directory>${project.basedir}/docs/release-notes</directory>
+                                <includes>
+                                    <include>v*.md</include>
+                                </includes>
+                            </resource>
+                        </resources>
+                    </configuration>
+                </execution>
+            </executions>
+        </plugin>
+    </plugins>
 </build>
 ```
 
 </div>
+
+**لا تضف المجلد إلى `<build><resources>` بدل ذلك.** مقطع `<resources>` في المشروع يحل محل ما يعلنه الـ parent،
+و parent الخاص بـ Spring Boot يعلن المقطع الذي يملأ `@project.version@` وأمثالها في `application.properties`:
+ستُنسخ الملاحظات وتتوقف تلك القيم عن الامتلاء، بلا أي فشل في البناء.
 
 ثم سلّمها للمحدِّث:
 
