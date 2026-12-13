@@ -35,7 +35,7 @@ jobs:
     # tools/Packaging.psm1 runs in the programs' packaging scripts on all three systems, and on Windows
     # in Windows PowerShell 5.1 as well as in PowerShell 7.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -62,3 +62,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tools/tests/Sandbox.Tests.ps1
+
+      # tools/publish-release.ps1 is tried against a stand-in for GitHub and git folders of its own, so it
+      # publishes nothing. Its cases run on Windows, the only system it works on; the rules it goes by, in
+      # tools/Publish.psm1, are tried on all three.
+      - name: Release script tests in PowerShell 7
+        shell: pwsh
+        run: ./tools/tests/Publish.Tests.ps1
+
+      - name: Release script tests in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tools/tests/Publish.Tests.ps1

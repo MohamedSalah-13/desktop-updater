@@ -41,7 +41,9 @@ starts the program again; the program just has to close after handing over.
    - **`--win-per-user-install`** (recommended). A per-machine install asks for an administrator on every
      update.
    - **`--app-version` comes from `pom.xml`**, and release tags are `v<that version>`.
-   - **The repository is public.** A private one needs the manifest source instead - see "Variants".
+   - **The repository is public.** Installed copies read GitHub without signing in. A private source
+     publishes to a public repository of its own for releases, and the program names that one in
+     `ReleaseSource.github(...)` - see "Releasing"; or use the manifest source - see "Variants".
 
 ## The steps
 
@@ -170,13 +172,14 @@ give the project a release script as part of the integration:
 2. The wrapper calls the library's `tools/publish-release.ps1`, found in a clone of desktop-updater beside
    the project or under `DESKTOP_UPDATER_HOME`. That script checks the project (clean tree, version, tag
    at HEAD, no such release yet, newer than the newest), runs the packaging script, publishes the
-   installer under its name, and then reads the release back the way the program does.
+   installer under its name, and then reads the release back the way the program does and checks every
+   file GitHub holds against the one that was sent.
 3. Try it with `.\packaging\release.ps1 -DryRun`: it builds and names the installer and publishes nothing.
 
 Using it:
 
 ```powershell
-.\packaging\release.ps1 -DryRun       # everything except publishing
+.\packaging\release.ps1 -DryRun       # everything except publishing; needs no tag yet
 .\packaging\release.ps1               # the tag v<version> must exist and be at HEAD
 .\packaging\release.ps1 -CreateTag    # tags HEAD first
 .\packaging\release.ps1 -VerifyOnly   # which release is an installed copy offered right now, and why
@@ -185,6 +188,25 @@ Using it:
 Publishing is outward-facing and cannot be taken back: run the real thing only when the user asks for a
 release, and show them the dry run first. `-VerifyOnly` is the first thing to run when a customer says the
 update did not appear.
+
+A program that is not one installer beside public code still uses this script - do not write it one of its
+own. In its `packaging/release.ps1`:
+
+- **Shipped as a zip** (`InstallerKind.ZIP`): `AssetName = 'MyProgram-{version}-windows-x64.zip'` and
+  `AssetGlob = '*-windows-x64.zip'`. The packaging script makes the zip with the program's folder at its
+  top (`Compress-Archive -Path <folder>`); one with no `.exe` at its top or in one folder there is refused.
+- **A setup and a zip in one release:** give both as lists, in the same order -
+  `AssetName = 'MyProgram-{version}-setup.exe', 'MyProgram-{version}-windows-x64.zip'` and
+  `AssetGlob = '*-setup.exe', '*-windows-x64.zip'`. Each copy is offered its own kind of file, and the
+  program chooses between them in its code (a glob and an `InstallerKind` for each).
+- **Private source:** `ReleasesRepository = 'owner/my-program-releases'`, the same text as the program's
+  `ReleaseSource.github(...)`. The repository must be public and have a first commit; creating it is the
+  user's decision. The tag `v<version>` stays on the program's own commit and must be pushed to `origin`,
+  and `docs/release-notes/v<version>.md` is required. `AlsoInSourceRepository = $true` puts the same
+  release beside the private code too.
+
+When the packaging script leaves one file of a type, its own name does not matter: the script publishes it
+under `AssetName`. With several of one type, the packaging script gives each its published name.
 
 What the script cannot decide for the user:
 
@@ -345,7 +367,7 @@ Setting it up is the user's decision and partly the user's own action:
 3. **The release script signs:** in the project's `packaging/release.ps1` add
    `$release.AppName = '<exactly the builder's name>'` and
    `$release.SigningKey = Join-Path $env:USERPROFILE '.desktop-updater\release-signing.key'`.
-   The script then signs the installer, publishes `<installer>.sig` beside it, and stops rather than
+   The script then signs every file it publishes, puts `<file>.sig` beside it, and stops rather than
    publish unsigned when the key file is missing.
 
 Tell the user what turning it on commits them to, before they do:
@@ -384,8 +406,8 @@ from project to project.
   finishes the installation and starts the program again. The program does not close itself, so `onExit`
   is not called there. Downloading ahead is Windows only.
 - In the project's `release.ps1`, `$release.OtherAssets = @('*-linux-x64.deb', '*-macos-arm64.dmg', ...)`
-  makes `-VerifyOnly` say whether a release carries them. The script itself publishes the Windows
-  installer only.
+  makes `-VerifyOnly` say whether a release carries them. The script itself publishes only what Windows
+  copies look for.
 - A program that uses `signedBy` needs the other systems' installers signed too (`<file>.sig` beside each),
   or copies there are offered nothing.
 - This path has not been seen working on a real Linux or macOS machine yet. Say so to the user, and if you
