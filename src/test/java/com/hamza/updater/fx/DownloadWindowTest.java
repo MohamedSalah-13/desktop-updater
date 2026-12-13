@@ -469,6 +469,47 @@ class DownloadWindowTest {
         assertEquals(List.of(), headers());
     }
 
+    /** A panel over the work, say, which is out of reach for as long as this window is open. */
+    @Test
+    void aQuestionInsideTheMainWindowCanBeReachedByClosingTheDownloads() throws Exception {
+        Object answer = new Object();
+        mainWindow();
+        onExit = () -> Platform.enterNestedEventLoop(answer);
+        started(Optional.empty(), false);
+        try {
+            assertTrue(waitFor(() -> buttons().equals(List.of(TEXTS.close()))), "the program waits, and not the window");
+
+            tryToClose();
+
+            assertEquals(List.of(), headers());
+        } finally {
+            onFx(() -> {
+                Platform.exitNestedEventLoop(answer, null);
+                return null;
+            });
+        }
+        settled();
+        assertEquals(List.of(), headers(), "and it stays closed once the question is answered");
+    }
+
+    @Test
+    void aProgramThatGoesToItsTrayInsteadOfClosingIsAnsweredWhenItLooksAgain() throws Exception {
+        mainWindow();
+        started(Optional.empty(), false);
+        assertTrue(waitFor(() -> buttons().equals(List.of(TEXTS.close()))));
+
+        toTheTray(true);
+        toTheTray(false);
+
+        settled();
+        assertEquals(List.of(), headers());
+        onFx(() -> {
+            prompt.checkNow();
+            return null;
+        });
+        await(TEXTS.available().formatted("2.5.0", "App"));
+    }
+
     /** As a program does that goes on in its tray and asks there whether to close: it shows itself first. */
     @Test
     void aQuestionTheProgramAsksBeforeItClosesCanBeAnsweredAfterTheTray() throws Exception {
@@ -721,6 +762,33 @@ class DownloadWindowTest {
         await(TEXTS.installFailed());
         assertEquals(List.of(TEXTS.installFailed()), headers());
         assertEquals(List.of(TEXTS.openPage(), TEXTS.cancel()), buttons());
+    }
+
+    /** Memory that runs out as a zip is unpacked, say: the window cannot be closed then, so it has to go. */
+    @Test
+    void anErrorAsTheInstallerStartsIsToldLikeAnyFailure() throws Exception {
+        answers.add((uri, from) -> new Download.Opened(200, -1, new ByteArrayInputStream(FILE)));
+        offer(onWindows(List::of, command -> {
+            throw new OutOfMemoryError("Expected in this test");
+        }), Optional.empty(), false);
+
+        press(TEXTS.updateNow());
+
+        await(TEXTS.installFailed());
+        assertEquals(List.of(TEXTS.installFailed()), headers());
+    }
+
+    @Test
+    void anErrorAsTheInstallerIsOpenedIsToldLikeAnyFailure() throws Exception {
+        answers.add((uri, from) -> new Download.Opened(200, -1, new ByteArrayInputStream(FILE)));
+        offer(program().system(Os.LINUX, command -> {
+            throw new NoClassDefFoundError("Expected in this test");
+        }), Optional.empty(), false);
+
+        press(TEXTS.downloadInstaller());
+
+        await(TEXTS.openFailed());
+        assertEquals(List.of(TEXTS.openFailed()), headers());
     }
 
     // ------------------------------------------------------------------------------- the connection

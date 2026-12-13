@@ -533,7 +533,7 @@ public final class UpdatePrompt {
                 try {
                     updater.open(installer);
                     opened = true;
-                } catch (IOException | RuntimeException noHandler) {
+                } catch (IOException | RuntimeException | Error noHandler) {
                     opened = false;
                 }
                 boolean worked = opened;
@@ -542,20 +542,14 @@ public final class UpdatePrompt {
             }
             try {
                 updater.install(installer);
-            } catch (IOException | RuntimeException failure) {
+            } catch (IOException | RuntimeException | Error failure) {
+                // An Error as well: the window cannot be closed now, and would lie over the program for good.
                 Platform.runLater(() -> failed(dialog, available, texts.installFailed(), failure, false));
                 return;
             }
             Platform.runLater(() -> {
-                // From here on the program may ask its own questions, and this window must not come over them.
-                if (owner != null) {
-                    owner.showingProperty().removeListener(withOwner);
-                }
-                try {
-                    close();
-                } finally {
-                    letGo(dialog);
-                }
+                letGo(dialog);
+                close();
             });
         }, "update-download");
         worker.setDaemon(true);
@@ -602,17 +596,23 @@ public final class UpdatePrompt {
     }
 
     /**
-     * The program was asked to close. That may take it a while, and the window stays until it has; or it asked
-     * about unsaved work and stays after all, and then the person can close the window again.
+     * The installer waits, and the program is about to be asked to close. That may take it a while, and the
+     * window stays until it has. But the program may also ask about unsaved work, and stay: the person can
+     * close the window again from before it asks, since the question may be in the main window, which this one
+     * blocks. Hidden with the main window, it is not brought back: it would come over that question.
      */
     private void letGo(Dialog<ButtonType> progress) {
         if (!progress.isShowing()) {
-            // It went with the main window and is not brought back.
             dismiss(progress);
             return;
         }
         progress.setOnCloseRequest(null);
         progress.getDialogPane().getButtonTypes().setAll(new ButtonType(texts.close(), ButtonBar.ButtonData.CANCEL_CLOSE));
+        progress.showingProperty().addListener((property, was, shown) -> {
+            if (!shown && progress.getResult() == null) {
+                dismiss(progress);
+            }
+        });
     }
 
     /** Closes the window of a download that is over; nobody cancelled it. */
@@ -641,7 +641,7 @@ public final class UpdatePrompt {
 
     /** @param again whether to offer trying again: a download goes on from where it stopped */
     private void failed(Dialog<ButtonType> progress, CheckResult.Available available, String what,
-                        Exception failure, boolean again) {
+                        Throwable failure, boolean again) {
         Release release = available.release();
         dismiss(progress);
         ButtonType retry = new ButtonType(texts.retry(), ButtonBar.ButtonData.OK_DONE);
