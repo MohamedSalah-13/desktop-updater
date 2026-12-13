@@ -34,8 +34,9 @@ instead of each project carrying its own update code.
   program shipped without an installer, puts the new program folder from a zip in place of the old one.
 - On Linux and macOS: downloads the installer for the system and processor, checks it, then opens it so the
   user finishes the installation.
-- Release and packaging tools: a release script that publishes what installed copies will find, a shared
-  PowerShell packaging module, a module that tries an installer in Windows Sandbox, and a reusable GitHub
+- Release and packaging tools: a release script that publishes what installed copies will find (a setup, a
+  zip or both, and to a separate releases repository when the source is private), a shared PowerShell
+  packaging module, a module that tries an installer in Windows Sandbox, and a reusable GitHub
   Actions workflow for Linux and macOS installers.
 - No third-party dependencies: `java.base` and the JavaFX your program already has. Java 21 or newer.
 
@@ -196,7 +197,8 @@ mvn verify
 
 | Need | How |
 | --- | --- |
-| A private repository or your own server | `ReleaseSource.manifest("https://example.com/app/latest.json")` |
+| A private repository | Releases in a public repository of their own: [A private source](#a-zip-a-setup-and-a-zip-a-private-source) |
+| Your own server | `ReleaseSource.manifest("https://example.com/app/latest.json")` |
 | An Inno Setup installer | `.installer(InstallerKind.INNO_SETUP)` |
 | Show the installer's normal pages | `.installer(InstallerKind.WIZARD)` |
 | A program shipped as a zip folder (from `jpackage --type app-image`), not an installer | `.installer(InstallerKind.ZIP)` |
@@ -402,8 +404,8 @@ key, which is never on GitHub at all.
    $release.SigningKey = Join-Path $env:USERPROFILE '.desktop-updater\release-signing.key'
    ```
 
-   From then on the script signs the installer and publishes the signature next to it as
-   `<installer>.sig`, and checks it before and after publishing.
+   From then on the script signs every file it publishes, puts the signature next to it as `<file>.sig`,
+   and checks it before and after publishing.
 
 4. If the program is published for Linux or macOS too, sign those installers once the workflow has added
    them to the release ([below](#signing-the-linux-and-macos-files)).
@@ -453,7 +455,7 @@ ReleaseSource.github("owner/app")
 - Downloading in the background works on Windows only.
 - In the release script, `$release.OtherAssets = @('*-linux-x64.deb', '*-macos-arm64.dmg')` makes
   `-VerifyOnly` say whether the release carries the other systems' files. The script itself publishes only
-  the Windows installer.
+  what Windows copies look for.
 
 This path has not been tried on a real Linux or macOS machine yet; its logic is tested by the tests and by
 simulating the system on Windows.
@@ -552,6 +554,8 @@ folder as made by `jpackage --type app-image`, and says `.installer(InstallerKin
   Otherwise the old folder is deleted.
 - Files the customer adds inside the program folder do not move to the new one: the program's data belongs
   outside it.
+- **The release script publishes it** like an installer:
+  [A zip, a setup and a zip, a private source](#a-zip-a-setup-and-a-zip-a-private-source).
 
 ### How installation works
 
@@ -575,9 +579,10 @@ the steps and stops before publishing if a condition fails:
 1. Checks the project: no uncommitted changes, a version of the form `X.Y.Z`, the tag at `HEAD`, no release
    with the same number, and the number newer than the last published release.
 2. Runs the project's own packaging script.
-3. Finds the resulting installer and copies it under the published name.
-4. Creates the release on GitHub and uploads the installer.
-5. Reads the release the way the program reads it, and says which release installed copies will be offered.
+3. Finds each resulting file and copies it under its published name.
+4. Creates the release on GitHub and uploads them.
+5. Reads the release the way the program reads it, says which release installed copies will be offered, and
+   checks the size and SHA-256 of every file GitHub holds against the one that was sent.
 
 In each project, copy `tools/release.example.ps1` to `packaging/release.ps1` and fill in the four values at
 its top. The shared script is taken from the desktop-updater clone next to the project, or from the path in
@@ -593,7 +598,46 @@ its top. The shared script is taken from the desktop-updater clone next to the p
 ```
 
 «What's new» is taken from `docs/release-notes/v<version>.md` if it exists, otherwise from the list of
-commits GitHub generates. It needs `git` and `gh`, and runs on Windows PowerShell 5.1.
+commits GitHub generates. `-DryRun` needs no tag yet, so run it before tagging: a build that fails then
+leaves no tag to take back. It needs `git` and `gh`, and runs on Windows, in Windows PowerShell 5.1 and
+PowerShell 7.
+
+#### A zip, a setup and a zip, a private source
+
+The four values name one installer. A program shipped another way changes them in its
+`packaging/release.ps1`:
+
+```powershell
+# A program with no installer (InstallerKind.ZIP). The packaging script makes the zip.
+$release.AssetName = 'MyProgram-{version}-windows-x64.zip'
+$release.AssetGlob = '*-windows-x64.zip'
+
+# Both in one release. The names and the patterns go in pairs, in the same order.
+$release.AssetName = 'MyProgram-{version}-setup.exe', 'MyProgram-{version}-windows-x64.zip'
+$release.AssetGlob = '*-setup.exe', '*-windows-x64.zip'
+
+# The source is private: releases go to a public repository that holds nothing else.
+$release.ReleasesRepository     = 'owner/my-program-releases'
+$release.AlsoInSourceRepository = $true       # optional: the same release beside the code too
+```
+
+- **Each file is looked for on its own.** A copy installed by the setup looks for the setup, a copy unpacked
+  from the zip looks for the zip, and the script checks before and after publishing that each of them is
+  offered this release. A pattern that would find two of the release's files is refused.
+- **Which file is published.** One that already has its published name; otherwise the only file of the same
+  type whose name carries the version. A folder that keeps earlier builds is fine: `0.5.1` is not found in
+  `MyProgram-0.5.10.zip`. Several files of one type need their published names from the packaging script.
+- **A zip is opened first.** It must hold an `.exe` at its top or inside a single folder at its top, or no
+  copy could install from it. `Compress-Archive -Path <program folder>` makes it so.
+- **Why a separate repository.** Installed copies read GitHub without signing in, so a private repository's
+  releases do not exist for them. Create a public one with a first commit (a README will do), and give the
+  program the same name: `ReleaseSource.github("owner/my-program-releases")`.
+- **The tag stays with the code.** `v<version>` must be at `HEAD` and pushed to `origin`, as always; GitHub
+  makes a tag of the same name in the releases repository, where there is no code to tag.
+- **The notes file is required there,** since GitHub could only list the commits of the releases repository.
+  Customers read it, so it holds no links to the private one.
+- With `AlsoInSourceRepository` the release beside the code is made last. If that one fails, the script says
+  so and installed copies are already offered the release.
 
 ### Shared packaging steps
 
