@@ -6,6 +6,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.io.SequenceInputStream;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +23,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -125,6 +130,73 @@ class DownloadTest {
         Path file = new Download(ranged(FILE)).fetch(published(), folder, Download.Progress.NONE);
         assertEquals(List.of(150_000L), asked);
         assertArrayEquals(FILE, Files.readAllBytes(file));
+    }
+
+    /** The first bytes of the file, and then a connection that sends nothing until its time is up. */
+    private static Download.Opened silentAfter(int received) {
+        return new Download.Opened(200, -1, new SequenceInputStream(new ByteArrayInputStream(FILE, 0, received), new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new SocketTimeoutException("Read timed out");
+            }
+        }));
+    }
+
+    /** To Java a timeout is an InterruptedIOException, which is how fetch says that somebody cancelled. */
+    @Test
+    void aConnectionThatGoesSilentIsAFailureAndNotACancelledDownload() throws Exception {
+        Download silent = new Download((uri, from) -> silentAfter(150_000));
+        IOException failure = assertThrows(IOException.class,
+                () -> silent.fetch(published(), folder, Download.Progress.NONE));
+        assertFalse(failure instanceof InterruptedIOException, "nobody cancelled it");
+        assertInstanceOf(SocketTimeoutException.class, failure.getCause());
+        assertEquals(150_000, Files.size(folder.resolve("App-setup.exe.part")), "what was received is kept");
+
+        Path file = new Download(ranged(FILE)).fetch(published(), folder, Download.Progress.NONE);
+        assertEquals(List.of(150_000L), asked);
+        assertArrayEquals(FILE, Files.readAllBytes(file));
+    }
+
+    @Test
+    void aServerThatNeverAnswersIsAFailureAndNotACancelledDownload() throws Exception {
+        Download unreachable = new Download((uri, from) -> {
+            throw new SocketTimeoutException("Connect timed out");
+        });
+        IOException failure = assertThrows(IOException.class,
+                () -> unreachable.fetch(published(), folder, Download.Progress.NONE));
+        assertFalse(failure instanceof InterruptedIOException, "nobody cancelled it");
+        assertTrue(failure.getMessage().contains("Connect timed out"), failure.getMessage());
+    }
+
+    /** Other HTTP clients say a timeout with an InterruptedIOException of no class of its own. */
+    @Test
+    void aTimeoutOfAnotherClientIsAFailureToo() throws Exception {
+        Download late = new Download((uri, from) -> {
+            throw new InterruptedIOException("timeout");
+        });
+        IOException failure = assertThrows(IOException.class,
+                () -> late.fetch(published(), folder, Download.Progress.NONE));
+        assertFalse(failure instanceof InterruptedIOException, "nobody cancelled it");
+    }
+
+    /** However the connection ends: out of time, or closed under the thread that was interrupted. */
+    @Test
+    void aDownloadCancelledWhileItsConnectionIsSilentIsACancelledOne() throws Exception {
+        for (IOException end : List.of(new SocketTimeoutException("Read timed out"), new SocketException("Closed by interrupt"))) {
+            Download cancelled = new Download((uri, from) -> {
+                Thread.currentThread().interrupt();
+                throw end;
+            });
+            try {
+                InterruptedIOException failure = assertThrows(InterruptedIOException.class,
+                        () -> cancelled.fetch(published(), folder, Download.Progress.NONE));
+                assertFalse(failure instanceof SocketTimeoutException);
+                assertTrue(Thread.currentThread().isInterrupted(), "whoever runs the thread still sees it was interrupted");
+            } finally {
+                // Not left for the next test.
+                Thread.interrupted();
+            }
+        }
     }
 
     @Test

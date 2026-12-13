@@ -143,6 +143,8 @@ public final class AppUpdater {
      * Downloads the release's installer and checks it against the published size and SHA-256.
      *
      * @return the installer, ready for {@link #install}
+     * @throws InterruptedIOException when the thread was interrupted, and only then: the download was cancelled
+     * @throws IOException            when the download failed or the file is not the published one
      */
     public Path download(Release release, Download.Progress progress) throws IOException {
         // One download at a time: a second caller - the person pressing "Update now" while the release is

@@ -10,7 +10,8 @@ record Texts(boolean rightToLeft, String title, String available, String current
              String closeOthers, String requiredHeader, String requiredText, String closeProgram,
              String readyHeader, String installNow, String downloadInstaller, String openedInstaller,
              String openFailed, String ok, String newsTitle, String updatedHeader, String updatedFrom,
-             String historyHeader, String version, String currentVersion, String noNotes, String close) {
+             String historyHeader, String version, String currentVersion, String noNotes, String close,
+             String retry) {
 
     static final Texts ENGLISH = new Texts(false,
             "Software update",
@@ -48,7 +49,8 @@ record Texts(boolean rightToLeft, String title, String available, String current
             "Version %s",
             "Version %s (this one)",
             "This copy carries no release notes.",
-            "Close");
+            "Close",
+            "Try again");
 
     static final Texts ARABIC = new Texts(true,
             "تحديث البرنامج",
@@ -88,7 +90,8 @@ record Texts(boolean rightToLeft, String title, String available, String current
             "الإصدار %s",
             "الإصدار %s (الحالي)",
             "لا توجد ملاحظات إصدارات مع هذه النسخة.",
-            "إغلاق");
+            "إغلاق",
+            "إعادة المحاولة");
 
     /** Arabic for {@code ar}, English for everything else. */
     static Texts of(String language) {
