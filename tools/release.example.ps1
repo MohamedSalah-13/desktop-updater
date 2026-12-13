@@ -9,7 +9,7 @@
     DESKTOP_UPDATER_HOME environment variable points).
 
 .EXAMPLE
-    .\packaging\release.ps1 -DryRun       # builds, names the installer, publishes nothing
+    .\packaging\release.ps1 -DryRun       # builds, names the installer, publishes nothing; needs no tag yet
     .\packaging\release.ps1               # the tag v<version> must exist and be at HEAD
     .\packaging\release.ps1 -CreateTag    # tags HEAD first
     .\packaging\release.ps1 -Required     # every older copy must install it; no "Skip this version"
@@ -34,6 +34,20 @@ $release = @{
     BuildScript = 'packaging\package.ps1'              # makes the installer in target\installer
 }
 # Paths are relative to the folder above this script's folder, the one that holds pom.xml.
+#
+# A program shipped as a zip of its folder (InstallerKind.ZIP) publishes the zip its packaging script made:
+#   $release.AssetName = 'MyProgram-{version}-windows-x64.zip'
+#   $release.AssetGlob = '*-windows-x64.zip'
+#
+# One that ships both, each looked for by its own copies, names both, with the patterns in the same order:
+#   $release.AssetName = 'MyProgram-{version}-setup.exe', 'MyProgram-{version}-windows-x64.zip'
+#   $release.AssetGlob = '*-setup.exe', '*-windows-x64.zip'
+#
+# A program whose source is private publishes to a public repository that holds its releases alone - the same
+# text as its ReleaseSource.github("..."). The tag stays on this repository's commit and has to be pushed, and
+# docs\release-notes\v<version>.md has to be written. The last line puts the release here as well:
+#   $release.ReleasesRepository     = 'owner/my-program-releases'
+#   $release.AlsoInSourceRepository = $true
 #
 # A program that is also published for Linux or macOS (.assetFor(Os.LINUX, "*-linux-{arch}.deb") ...) names
 # those files here, with the processor written out, so that -VerifyOnly says whether a release has them:
