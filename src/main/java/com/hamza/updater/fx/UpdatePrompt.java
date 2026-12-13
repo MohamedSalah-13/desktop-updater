@@ -26,7 +26,6 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -38,6 +37,7 @@ import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -375,7 +375,7 @@ public final class UpdatePrompt {
         dialog.show();
     }
 
-    /** The window for a release the program announced, when the person asks for it. */
+    /** The window for a release found before, unless another one of ours is open or about to be. */
     void offerFound(CheckResult.Available available, boolean ready) {
         if (!showing && !checking) {
             offer(available, ready);
@@ -441,14 +441,8 @@ public final class UpdatePrompt {
         Optional<ButtonType> chosen = alert.showAndWait();
         showing = false;
         if (chosen.isPresent() && chosen.get() == update) {
-            List<String> others = installs ? updater.runningAlongside() : List.of();
-            if (!others.isEmpty()) {
-                // The installer could not replace files these still hold; the offer comes back once told.
-                message(Alert.AlertType.WARNING, texts.closeOthers(), String.join("\n", others));
-                offer(available, ready);
-            } else if (installs || opens) {
-                // Downloaded ahead or not, the same step: what is already there is checked and kept.
-                download(available);
+            if (installs || opens) {
+                update(available, ready);
             } else {
                 page.ifPresent(UpdatePrompt::open);
                 if (onlyWayOn) {
@@ -474,6 +468,19 @@ public final class UpdatePrompt {
         exit.run();
     }
 
+    /** What "Update now" does, and "Try again" after a download that failed. */
+    private void update(CheckResult.Available available, boolean ready) {
+        List<String> others = updater.canInstall() ? updater.runningAlongside() : List.of();
+        if (!others.isEmpty()) {
+            // The installer could not replace files these still hold; the offer comes back once told.
+            message(Alert.AlertType.WARNING, texts.closeOthers(), String.join("\n", others));
+            offer(available, ready);
+            return;
+        }
+        // Downloaded ahead or not, the same step: what is already there is checked and kept.
+        download(available);
+    }
+
     private void download(CheckResult.Available available) {
         Release release = available.release();
         ButtonType cancel = new ButtonType(texts.cancel(), ButtonBar.ButtonData.CANCEL_CLOSE);
@@ -486,6 +493,7 @@ public final class UpdatePrompt {
         dialog.getDialogPane().setContent(new VBox(10, bar, status));
         dialog.getDialogPane().getButtonTypes().setAll(cancel);
         dress(dialog);
+        AtomicBoolean cancelled = new AtomicBoolean();
 
         Thread worker = new Thread(() -> {
             Path installer;
@@ -494,18 +502,21 @@ public final class UpdatePrompt {
                     bar.setProgress(total > 0 ? (double) done / total : ProgressBar.INDETERMINATE_PROGRESS);
                     status.setText(total > 0 ? texts.megabytes().formatted(megabytes(done), megabytes(total)) : " ");
                 }));
-            } catch (InterruptedIOException cancelled) {
-                // Cancelling does not get a person past an update that is the only way on.
-                if (onlyWayOn(available)) {
-                    Platform.runLater(() -> offer(available, false));
-                }
-                return;
             } catch (IOException | RuntimeException failure) {
-                Platform.runLater(() -> failed(dialog, available, texts.downloadFailed(), failure));
+                Platform.runLater(() -> {
+                    // Whether the person cancelled is the window's to say and not the failure's: a connection may
+                    // run out of time only after they closed the window, and that is no news to them.
+                    if (cancelled.get()) {
+                        cancelled(available);
+                    } else {
+                        failed(dialog, available, texts.downloadFailed(), failure, true);
+                    }
+                });
                 return;
             }
-            if (Thread.currentThread().isInterrupted()) {
+            if (cancelled.get()) {
                 // Cancelled in the moment the download ended: nothing is installed behind a closed window.
+                Platform.runLater(() -> cancelled(available));
                 return;
             }
             if (!updater.canInstall()) {
@@ -528,19 +539,34 @@ public final class UpdatePrompt {
             try {
                 updater.install(installer);
             } catch (IOException | RuntimeException failure) {
-                Platform.runLater(() -> failed(dialog, available, texts.installFailed(), failure));
+                Platform.runLater(() -> failed(dialog, available, texts.installFailed(), failure, false));
                 return;
             }
             Platform.runLater(this::close);
         }, "update-download");
         worker.setDaemon(true);
 
-        dialog.getDialogPane().lookupButton(cancel).addEventFilter(ActionEvent.ACTION, pressed -> worker.interrupt());
-        dialog.setOnCloseRequest(closing -> worker.interrupt());
+        Runnable stop = () -> {
+            cancelled.set(true);
+            worker.interrupt();
+        };
+        dialog.getDialogPane().lookupButton(cancel).addEventFilter(ActionEvent.ACTION, pressed -> stop.run());
+        dialog.setOnCloseRequest(closing -> stop.run());
         dialog.setOnHidden(hidden -> showing = false);
         showing = true;
         dialog.show();
         worker.start();
+    }
+
+    /**
+     * Cancelling does not get a person past an update that is the only way on. A read that waits on the network
+     * ends up to a minute after its window: by then they may have asked for the update again, and it is not
+     * offered a second time over that.
+     */
+    private void cancelled(CheckResult.Available available) {
+        if (onlyWayOn(available)) {
+            offerFound(available, false);
+        }
     }
 
     /**
@@ -560,21 +586,36 @@ public final class UpdatePrompt {
         }
     }
 
-    private void failed(Dialog<?> progress, CheckResult.Available available, String what, Exception failure) {
+    /** @param again whether to offer trying again: a download goes on from where it stopped */
+    private void failed(Dialog<?> progress, CheckResult.Available available, String what, Exception failure,
+                        boolean again) {
         Release release = available.release();
         progress.setOnCloseRequest(null);
         progress.close();
-        ButtonType open = new ButtonType(texts.openPage(), ButtonBar.ButtonData.OK_DONE);
+        ButtonType retry = new ButtonType(texts.retry(), ButtonBar.ButtonData.OK_DONE);
+        ButtonType open = new ButtonType(texts.openPage(), again ? ButtonBar.ButtonData.LEFT : ButtonBar.ButtonData.OK_DONE);
         ButtonType close = new ButtonType(texts.cancel(), ButtonBar.ButtonData.CANCEL_CLOSE);
+        List<ButtonType> buttons = new ArrayList<>();
+        if (again) {
+            buttons.add(retry);
+        }
+        if (release.page().isPresent()) {
+            buttons.add(open);
+        }
+        buttons.add(close);
         Alert alert = new Alert(Alert.AlertType.ERROR);
         alert.setTitle(texts.title());
         alert.setHeaderText(what);
         alert.getDialogPane().setContent(wrapped(String.valueOf(failure.getMessage())));
-        alert.getButtonTypes().setAll(release.page().isPresent() ? List.of(open, close) : List.of(close));
+        alert.getButtonTypes().setAll(buttons);
         dress(alert);
         showing = true;
         Optional<ButtonType> chosen = alert.showAndWait();
         showing = false;
+        if (chosen.isPresent() && chosen.get() == retry) {
+            update(available, false);
+            return;
+        }
         if (chosen.isPresent() && chosen.get() == open) {
             release.page().ifPresent(UpdatePrompt::open);
         }

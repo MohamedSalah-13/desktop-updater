@@ -40,7 +40,10 @@ public final class Download {
         void at(long done, long total);
     }
 
-    /** One request for the file, from a byte on. */
+    /**
+     * One request for the file, from a byte on. One that ends because its thread was interrupted leaves the
+     * thread's interrupt flag set: that is how a cancelled download is told from one that failed.
+     */
     @FunctionalInterface
     public interface Transfer {
         /** @param from the first byte wanted; zero for the whole file */
@@ -76,9 +79,28 @@ public final class Download {
      * Installers of other releases left in the folder are removed.
      *
      * @throws InterruptedIOException when the thread was interrupted; what was received is kept
-     * @throws IOException            when the download failed or the file is not the published one
+     * @throws IOException            when the download failed, a connection that went silent among them, or the
+     *                                file is not the published one
      */
     public Path fetch(Release.Installer installer, Path folder, Progress progress) throws IOException {
+        try {
+            return fetched(installer, folder, progress);
+        } catch (IOException failure) {
+            // The thread says whether somebody cancelled, and not the failure's class: to Java a connection that
+            // ran out of time is an InterruptedIOException too, and an interrupted one may end as any other.
+            if (Thread.currentThread().isInterrupted()) {
+                InterruptedIOException cancelled = new InterruptedIOException("The download was cancelled");
+                cancelled.initCause(failure);
+                throw cancelled;
+            }
+            if (failure instanceof InterruptedIOException) {
+                throw new IOException("The server did not answer in time: " + failure.getMessage(), failure);
+            }
+            throw failure;
+        }
+    }
+
+    private Path fetched(Release.Installer installer, Path folder, Progress progress) throws IOException {
         String name = safeName(installer.name());
         Files.createDirectories(folder);
         Path file = folder.resolve(name);
