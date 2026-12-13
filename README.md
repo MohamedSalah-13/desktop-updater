@@ -42,6 +42,24 @@ instead of each project carrying its own update code.
 
 ## What's New
 
+### v0.8.0
+
+- **Fixed: the download window froze when the connection went silent.** It stayed on «Downloading the
+  update…» for good. It now says after about a minute that the download failed, with a «Try again» button that
+  goes on from where the download stopped.
+- **The download window and what goes on behind it agree.** It cannot be closed while the installer is being
+  started, when closing it stopped nothing. With `enforceRequired(true)` a required update whose download was
+  cancelled is offered again at once, not up to a minute later. The window comes back with a main window that
+  was hidden, to the tray for example.
+- **A spare signing key.** `.signedBy("<current>", "<spare>")` accepts a release signed with either, so a lost
+  or leaked key does not cut installed copies off.
+- **`tools/sign-release.ps1`** signs, on your own computer, the Linux and macOS installers a workflow added to
+  a release.
+- **`tools/publish-release.ps1`** publishes a zip, or a setup and a zip together, and to a separate public
+  repository when the source is private.
+- **`AppUpdater.download` without the window:** a timeout is now an `IOException`. `InterruptedIOException` means
+  that the thread was interrupted, and nothing else.
+
 ### v0.7.0
 
 - **«What's new» after an update.** A program that carries its release notes
@@ -138,7 +156,7 @@ permission, open an issue in this repository.
 <dependency>
     <groupId>com.github.MohamedSalah-13</groupId>
     <artifactId>desktop-updater</artifactId>
-    <version>v0.7.0</version>
+    <version>v0.8.0</version>
 </dependency>
 ```
 
@@ -404,6 +422,9 @@ key, which is never on GitHub at all.
    $release.SigningKey = Join-Path $env:USERPROFILE '.desktop-updater\release-signing.key'
    ```
 
+   The name has to be in plain English letters. Other letters may reach the signing tool on Windows as
+   question marks: the signature is then for another name, and installed copies refuse the release.
+
    From then on the script signs every file it publishes, puts the signature next to it as `<file>.sig`,
    and checks it before and after publishing.
 
@@ -514,8 +535,9 @@ finished:
 ```
 
 That calls `tools/sign-release.ps1` with the `AppName` and `SigningKey` of the project's `release.ps1`. A
-`release.ps1` copied before this existed takes `-SignOthers` from `tools/release.example.ps1`, or the script
-is run by itself from the project's folder, which is also how an older release is signed:
+`release.ps1` copied before v0.8.0 does not know `-SignOthers`: it passes over it without an error and starts
+an ordinary release. Copy the switch, its block and `[CmdletBinding()]` from `tools/release.example.ps1` into
+it first. Or run the script by itself from the project's folder, which is also how an older release is signed:
 
 ```powershell
 ..\desktop-updater\tools\sign-release.ps1 -AppName 'File Transfer' -Tag v2.5.0

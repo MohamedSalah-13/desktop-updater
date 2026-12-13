@@ -71,7 +71,7 @@ In `pom.xml` (use the newest tag of the library - `gh api repos/MohamedSalah-13/
 <dependency>
     <groupId>com.github.MohamedSalah-13</groupId>
     <artifactId>desktop-updater</artifactId>
-    <version>v0.5.0</version>
+    <version>v0.8.0</version>
 </dependency>
 ```
 
@@ -365,7 +365,7 @@ Setting it up is the user's decision and partly the user's own action:
    user to run both and give you the two printed public keys. Do not run it for them unasked, do not read a
    key file, and never copy one into a repository, a commit, a log or a message.
 2. **The program gets both public keys:** `.signedBy("<current>", "<spare>")` on the `AppUpdater` builder; a
-   release signed with either is accepted. More than one key needs a library version after v0.7.0. Public
+   release signed with either is accepted. More than one key needs v0.8.0 or newer. Public
    keys are not secrets; they belong in the code. Put the spare in from the first signed version: a copy
    knows only the keys it was built with, so a spare added later does not help the copies before it.
 3. **The release script signs:** in the project's `packaging/release.ps1` add
@@ -374,8 +374,10 @@ Setting it up is the user's decision and partly the user's own action:
    The script then signs every file it publishes, puts `<file>.sig` beside it, and stops rather than
    publish unsigned when the key file is missing.
 4. **Linux and macOS installers are signed afterwards,** by the user, once the workflow has added them to
-   the release: `.\packaging\release.ps1 -SignOthers` (a `release.ps1` without that switch takes it from
-   `tools/release.example.ps1`), or `..\desktop-updater\tools\sign-release.ps1 -AppName '<name>' -Tag v2.5.0`.
+   the release: `.\packaging\release.ps1 -SignOthers`, or
+   `..\desktop-updater\tools\sign-release.ps1 -AppName '<name>' -Tag v2.5.0`. **Look into `release.ps1` first:**
+   one copied before v0.8.0 has no `-SignOthers`, passes over it without an error and starts an ordinary
+   release. Copy the switch, its block and `[CmdletBinding()]` from `tools/release.example.ps1` into it.
    With a separate `ReleasesRepository`, `-SignOthers` signs the release there; the script run by itself
    needs `-Repository <that repository>`.
    It downloads what has no `.sig`, shows each file's SHA-256 and who added it, signs what the user answers
@@ -397,7 +399,8 @@ Tell the user what turning it on commits them to, before they do:
 - Copies installed before the key was added do not check anything; protection starts with the first
   signed version a customer installs.
 - The program's name is part of what is signed, so `AppName` and `AppUpdater.builder("...")` must be the
-  same text. One key can serve several programs.
+  same text, in plain English letters: others may reach the signing tool on Windows as question marks, and
+  installed copies then refuse the release. One key can serve several programs.
 - A runtime image built with JDK 21 or older needs `jdk.crypto.ec` for the signature check.
 
 ## Linux and macOS

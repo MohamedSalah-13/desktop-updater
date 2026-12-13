@@ -16,6 +16,8 @@
     .\packaging\release.ps1 -VerifyOnly   # which release is an installed copy offered right now?
     .\packaging\release.ps1 -SignOthers   # signs the installers a workflow added to the newest release
 #>
+# A switch this script does not know is an error, and not passed over on the way to a release.
+[CmdletBinding()]
 param(
     [switch]$DryRun,
     [switch]$SkipBuild,
