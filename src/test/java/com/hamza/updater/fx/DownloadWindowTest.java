@@ -219,11 +219,12 @@ class DownloadWindowTest {
     @Test
     void aCancelledDownloadSaysNothingWhenTheThreadNoLongerSaysItWasInterrupted() throws Exception {
         CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch afterTheTest = latch();
         answers.add((uri, from) -> {
             try {
                 waiting.countDown();
-                new CountDownLatch(1).await();
-                throw new IOException("Never reached");
+                afterTheTest.await();
+                throw new IOException("The test is over, and nobody interrupted this");
             } catch (InterruptedException cancelled) {
                 throw new InterruptedIOException("cancelled");
             }
