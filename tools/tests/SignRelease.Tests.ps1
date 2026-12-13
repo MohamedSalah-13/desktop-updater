@@ -22,7 +22,7 @@ $root = Join-Path ([System.IO.Path]::GetTempPath()) ('sign-release-tests-' + [gu
 $temporary = Join-Path $root 'temp'
 [void](New-Item -ItemType Directory -Path $temporary)
 $saved = @{}
-foreach ($name in 'DESKTOP_UPDATER_SIGNING_KEY', 'TMP', 'TEMP', 'TMPDIR') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+foreach ($name in 'DESKTOP_UPDATER_SIGNING_KEY', 'DESKTOP_UPDATER_HOME', 'TMP', 'TEMP', 'TMPDIR') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 
 function Test-Case {
     param([string]$Name, [scriptblock]$Body)
@@ -86,6 +86,9 @@ function global:gh {
     $call = @($args | ForEach-Object { "$_" })
     $global:SignTest.Calls += ($call[0..1] -join ' ')
     $global:LASTEXITCODE = 0
+    # The repository of the folder the script was given, for a call that names none.
+    if ($call[0] -eq 'repo') { return 'o/app' }
+    $global:SignTest.Repositories += $(if ($call[0] -eq 'api') { $call[1] -replace '^repos/([^/]+/[^/]+)/.*$', '$1' } else { $call[[array]::IndexOf($call, '-R') + 1] })
     if ($call[0] -eq 'api') {
         $releases = $global:SignTest.Releases
         if ($call[1] -match '/releases/tags/(.+)$') {
@@ -130,6 +133,7 @@ function Reset-Release {
     [void](New-Item -ItemType Directory -Path $global:SignTest.Files)
     $global:SignTest.Releases = @(@{ Tag = 'v2.5.0' })
     $global:SignTest.Calls = @()
+    $global:SignTest.Repositories = @()
     $global:SignTest.Asked = @()
     $global:SignTest.Uploaded = @()
     $global:SignTest.Digest = @{}
@@ -298,6 +302,27 @@ try {
         Set-Content -LiteralPath $notAKey -Value 'hello' -Encoding Ascii
         Assert-Contains 'is not a key file' (Invoke-Script @{ SigningKey = $notAKey }).Error
         Assert-Equal 0 $global:SignTest.Uploaded.Count 'uploaded'
+    }
+
+    Test-Case 'the release.ps1 of a project signs the release installed copies read, wherever that is' {
+        $packaging = Join-Path $root 'project/packaging'
+        [void](New-Item -ItemType Directory -Path $packaging)
+        $env:DESKTOP_UPDATER_HOME = Split-Path -Parent $tools
+        $example = Get-Content -LiteralPath (Join-Path $tools 'release.example.ps1') -Raw
+        $below = '# Paths are relative to'
+        Assert-Contains $below $example
+        $own = "`$release.AppName = 'My App'; `$release.SigningKey = '$($key.File)'"
+        foreach ($pair in @(@('', 'o/app'), @("`$release.Repository = 'o/other'", 'o/other'),
+                @("`$release.ReleasesRepository = 'o/app-releases'", 'o/app-releases'),
+                @("`$release.ReleasesRepository = 'o/app-releases'; `$release.Repository = 'o/app'; `$release.AlsoInSourceRepository = `$true", 'o/app-releases'))) {
+            Set-Content -LiteralPath (Join-Path $packaging 'release.ps1') -Value $example.Replace($below, "$own; $($pair[0])`n$below") -Encoding Ascii
+            Reset-Release
+            & (Join-Path $packaging 'release.ps1') -SignOthers -VerifyOnly 6>&1 | Out-Null
+            Assert-Equal 0 $global:SignTest.Uploaded.Count "uploaded by -VerifyOnly with '$($pair[0])'"
+            & (Join-Path $packaging 'release.ps1') -SignOthers 6>&1 | Out-Null
+            Assert-Equal 2 $global:SignTest.Uploaded.Count "uploaded with '$($pair[0])'"
+            Assert-Equal $pair[1] @($global:SignTest.Repositories | Select-Object -Unique) "repository with '$($pair[0])'"
+        }
     }
 
     Test-Case 'only signatures go to GitHub, and nothing is left behind' {

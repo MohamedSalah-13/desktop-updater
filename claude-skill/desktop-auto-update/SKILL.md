@@ -376,6 +376,8 @@ Setting it up is the user's decision and partly the user's own action:
 4. **Linux and macOS installers are signed afterwards,** by the user, once the workflow has added them to
    the release: `.\packaging\release.ps1 -SignOthers` (a `release.ps1` without that switch takes it from
    `tools/release.example.ps1`), or `..\desktop-updater\tools\sign-release.ps1 -AppName '<name>' -Tag v2.5.0`.
+   With a separate `ReleasesRepository`, `-SignOthers` signs the release there; the script run by itself
+   needs `-Repository <that repository>`.
    It downloads what has no `.sig`, shows each file's SHA-256 and who added it, signs what the user answers
    `yes` to, and uploads the signatures. **Answering is the user's part:** the files were built on another
    computer and the signature vouches for them. Do not answer for them or feed it answers. With

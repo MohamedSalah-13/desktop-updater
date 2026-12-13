@@ -77,7 +77,9 @@ if (-not (Test-Path -LiteralPath $shared)) {
 
 if ($SignOthers) {
     $signing = @{ AppName = $release.AppName; SigningKey = $release.SigningKey; VerifyOnly = $VerifyOnly }
-    if ($release.Repository) { $signing.Repository = $release.Repository }
+    # The release installed copies read, which a program with a separate repository for releases has there.
+    if ($release.ReleasesRepository) { $signing.Repository = $release.ReleasesRepository }
+    elseif ($release.Repository) { $signing.Repository = $release.Repository }
     & (Join-Path $updaterHome 'tools\sign-release.ps1') -ProjectDir $project @signing
     return
 }

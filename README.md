@@ -521,6 +521,9 @@ is run by itself from the project's folder, which is also how an older release i
 ..\desktop-updater\tools\sign-release.ps1 -AppName 'File Transfer' -Tag v2.5.0
 ```
 
+For a program with a separate `ReleasesRepository`, `-SignOthers` signs the release there, which is the one
+installed copies read. The script run by itself is told which: `-Repository owner/my-program-releases`.
+
 1. It downloads the release's installers that have no `<file>.sig`, and compares each one with the SHA-256
    and the size GitHub publishes.
 2. It shows each file's size, SHA-256, and who added it and when, and signs it only if you type `yes`.

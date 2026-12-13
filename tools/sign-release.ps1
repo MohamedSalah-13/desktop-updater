@@ -33,7 +33,8 @@
     The release to sign: v2.5.0. Without it, the newest one that is neither a draft nor a pre-release.
 
 .PARAMETER Repository
-    owner/name. Without it, the repository -ProjectDir is a clone of.
+    owner/name. Without it, the repository -ProjectDir is a clone of. For a program whose releases are in a
+    repository of their own, that one: the -ReleasesRepository of publish-release.ps1.
 
 .PARAMETER SigningKey
     The publisher's key file (made by tools\signing-key.ps1 -New). Without it, the file the
