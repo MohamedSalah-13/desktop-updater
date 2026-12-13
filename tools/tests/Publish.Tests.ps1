@@ -520,6 +520,8 @@ try {
         Assert-Contains "would create release 'My Program 1.2.0' on owner/app with MyProgram-1.2.0-setup.exe" $run.Said 'dry run'
         Assert-Stopped (Invoke-Publish @{} $script) 'Tag v1.2.0 does not exist.'
 
+        # A copy older than a switch, or a switch misspelled: no release goes out in its place.
+        Assert-Stopped (Invoke-Publish @{ CreateTag = $true; NotKnownHere = $true } $script) 'NotKnownHere'
         Assert-Published (Invoke-Publish @{ CreateTag = $true } $script) 'owner/app' 'MyProgram-1.2.0-setup.exe'
         Assert-Equal $true $global:StandInGitHub.Creates[0].VerifyTag 'beside the code the tag is checked'
         $release = @(Get-StandInRelease 'owner/app')[0]
