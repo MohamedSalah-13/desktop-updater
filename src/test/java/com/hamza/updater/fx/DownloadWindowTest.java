@@ -7,10 +7,17 @@ import com.hamza.updater.Os;
 import com.hamza.updater.Release;
 import com.hamza.updater.Version;
 import javafx.application.Platform;
+import javafx.scene.Scene;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.DialogPane;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.layout.Pane;
+import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.stage.WindowEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +45,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -48,8 +56,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The window of a download, when the connection goes silent: the person is told, can try again, and is told
- * nothing when they had cancelled it themselves.
+ * The window of a download: when the connection goes silent the person is told, can try again, and is told
+ * nothing when they had cancelled it themselves. It stays until the installer has started, and goes and comes
+ * back with the program's own window.
  */
 class DownloadWindowTest {
 
@@ -63,6 +72,13 @@ class DownloadWindowTest {
     Path folder;
 
     private UpdatePrompt prompt;
+
+    /** The program's main window; null in the tests that need none. */
+    private Stage owner;
+    private final List<String> exits = new CopyOnWriteArrayList<>();
+    private Runnable onExit = () -> { };
+    private final AtomicInteger looks = new AtomicInteger();
+    private final List<CountDownLatch> latches = new CopyOnWriteArrayList<>();
 
     /** What each request for the file is answered with, in order. */
     private final Queue<Download.Transfer> answers = new ConcurrentLinkedQueue<>();
@@ -94,6 +110,8 @@ class DownloadWindowTest {
         if (prompt != null) {
             prompt.stop();
         }
+        // A test that failed halfway leaves no worker waiting for the next one to take for its own.
+        latches.forEach(CountDownLatch::countDown);
         if (toolkit) {
             // A window that waits for an answer may open another once it is closed.
             for (int i = 0; i < 5 && !headers().isEmpty(); i++) {
@@ -103,6 +121,17 @@ class DownloadWindowTest {
                 });
             }
         }
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("update-download")) {
+                thread.join(TimeUnit.SECONDS.toMillis(10));
+            }
+        }
+    }
+
+    private CountDownLatch latch() {
+        CountDownLatch latch = new CountDownLatch(1);
+        latches.add(latch);
+        return latch;
     }
 
     // ---------------------------------------------------------------------------------- the tests
@@ -168,7 +197,7 @@ class DownloadWindowTest {
     }
 
     private void cancelledWhileSilent(IOException end) throws Exception {
-        CountDownLatch timeIsUp = new CountDownLatch(1);
+        CountDownLatch timeIsUp = latch();
         answers.add(silentAfter(RECEIVED, timeIsUp, end));
         offer(onLinux(), Optional.empty(), false);
         press(TEXTS.downloadInstaller());
@@ -205,14 +234,14 @@ class DownloadWindowTest {
         Thread worker = worker();
 
         press(TEXTS.cancel());
-        worker.join(TimeUnit.SECONDS.toMillis(10));
+        ended(worker);
 
         assertEquals(List.of(), headers());
     }
 
     @Test
     void cancellingInTheMomentTheDownloadFailsIsStillCancelling() throws Exception {
-        CountDownLatch timeIsUp = new CountDownLatch(1);
+        CountDownLatch timeIsUp = latch();
         answers.add(silentAfter(RECEIVED, timeIsUp));
         offer(onLinux(), Optional.empty(), false);
         press(TEXTS.downloadInstaller());
@@ -233,16 +262,18 @@ class DownloadWindowTest {
 
     @Test
     void cancellingInTheMomentTheDownloadEndsOpensNothingAndARequiredUpdateIsOfferedAgain() throws Exception {
-        CountDownLatch end = new CountDownLatch(1);
+        CountDownLatch end = latch();
         answers.add(wholeFile(end));
         String required = TEXTS.requiredHeader().formatted("2.5.0", "App");
         offer(onLinux(), Optional.of(Version.of("2.5.0")), true);
         press(TEXTS.downloadInstaller());
         Path part = folder.resolve("App-setup.exe.part");
         assertTrue(waitFor(() -> Files.exists(part) && Files.size(part) == FILE.length), "all of it was received");
+        Thread worker = worker();
 
         press(TEXTS.cancel());
         end.countDown();
+        ended(worker);
 
         await(required);
         assertEquals(List.of(required), headers());
@@ -250,32 +281,33 @@ class DownloadWindowTest {
     }
 
     @Test
-    void aRequiredUpdateAskedForAgainIsNotOfferedOverItselfWhenTheCancelledReadEnds() throws Exception {
-        CountDownLatch timeIsUp = new CountDownLatch(1);
+    void aRequiredUpdateAskedForInTheMomentItIsCancelledIsOfferedOnce() throws Exception {
+        CountDownLatch timeIsUp = latch();
         answers.add(silentAfter(RECEIVED, timeIsUp));
         String required = TEXTS.requiredHeader().formatted("2.5.0", "App");
         offer(onLinux(), Optional.of(Version.of("2.5.0")), true);
         press(TEXTS.downloadInstaller());
         goneSilent();
         Thread worker = worker();
-        press(TEXTS.cancel());
+
+        // In one turn of the JavaFX thread, so that the look is under way when the offer comes back.
         onFx(() -> {
+            fire(TEXTS.cancel());
             prompt.checkNow();
             return null;
         });
+        assertTrue(waitFor(() -> looks.get() == 2), "the person's look was made");
         await(required);
-
         timeIsUp.countDown();
-        worker.join(TimeUnit.SECONDS.toMillis(10));
+        ended(worker);
 
-        // Twice: an offer of the worker's would open in a turn of its own after the first.
-        headers();
+        settled();
         assertEquals(List.of(required), headers());
     }
 
     @Test
     void tryingARequiredUpdateAgainShowsTheDownloadAlone() throws Exception {
-        CountDownLatch end = new CountDownLatch(1);
+        CountDownLatch end = latch();
         answers.add(silentAfter(RECEIVED));
         answers.add((uri, from) -> {
             try {
@@ -298,21 +330,353 @@ class DownloadWindowTest {
         await(TEXTS.openedInstaller());
     }
 
+    /** Not when the read that waits on the network ends, up to a minute later: the program is usable till then. */
     @Test
-    void aRequiredUpdateIsOfferedAgainAfterItsDownloadWasCancelled() throws Exception {
-        CountDownLatch timeIsUp = new CountDownLatch(1);
+    void aRequiredUpdateIsOfferedAgainAsSoonAsItsDownloadIsCancelled() throws Exception {
+        CountDownLatch timeIsUp = latch();
         answers.add(silentAfter(RECEIVED, timeIsUp));
         String required = TEXTS.requiredHeader().formatted("2.5.0", "App");
         offer(onLinux(), Optional.of(Version.of("2.5.0")), true);
         press(TEXTS.downloadInstaller());
         goneSilent();
+        Thread worker = worker();
 
         press(TEXTS.cancel());
-        timeIsUp.countDown();
 
         await(required);
+        assertTrue(worker.isAlive(), "the connection is still silent");
         assertEquals(List.of(required), headers());
         assertEquals(List.of(TEXTS.downloadInstaller(), TEXTS.closeProgram()), buttons());
+        timeIsUp.countDown();
+        ended(worker);
+        settled();
+        assertEquals(List.of(required), headers(), "the worker that was cancelled has nothing to add");
+    }
+
+    @Test
+    void aRequiredUpdateDownloadedAgainWhileTheCancelledReadStillWaitsGoesOnAfterIt() throws Exception {
+        CountDownLatch timeIsUp = latch();
+        answers.add(silentAfter(RECEIVED, timeIsUp));
+        answers.add(theRest());
+        offer(onLinux(), Optional.of(Version.of("2.5.0")), true);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+        press(TEXTS.cancel());
+        await(TEXTS.requiredHeader().formatted("2.5.0", "App"));
+
+        press(TEXTS.downloadInstaller());
+        assertEquals(List.of(TEXTS.downloading()), headers());
+        timeIsUp.countDown();
+
+        await(TEXTS.openedInstaller());
+        assertEquals(List.of(TEXTS.openedInstaller()), headers());
+        assertEquals(List.of(0L, (long) RECEIVED), asked);
+    }
+
+    @Test
+    void cancellingAfterTheLastByteButBeforeTheWindowHeardOfItOpensNothing() throws Exception {
+        CountDownLatch end = latch();
+        answers.add(wholeFile(end));
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        Path installer = folder.resolve("App-setup.exe");
+        Path part = folder.resolve("App-setup.exe.part");
+        assertTrue(waitFor(() -> Files.exists(part) && Files.size(part) == FILE.length), "all of it was received");
+        Thread worker = worker();
+
+        // In one turn of the JavaFX thread, so that the download ends before the button is pressed.
+        onFx(() -> {
+            end.countDown();
+            assertTrue(waitFor(() -> Files.exists(installer)), "the download has ended");
+            Thread.sleep(300);
+            fire(TEXTS.cancel());
+            return null;
+        });
+        ended(worker);
+
+        assertEquals(List.of(), headers());
+        assertEquals(List.of(), opened, "nothing is opened behind a closed window");
+    }
+
+    /** A zip is unpacked in that time, which takes seconds, and the program closes at the end of it. */
+    @Test
+    void theWindowCannotBeClosedWhileTheInstallerIsStarting() throws Exception {
+        CountDownLatch started = latch();
+        answers.add((uri, from) -> new Download.Opened(200, -1, new ByteArrayInputStream(FILE)));
+        offer(onWindows(List::of, command -> {
+            opened.add(command);
+            started.await();
+        }), Optional.empty(), false);
+        press(TEXTS.updateNow());
+        await(TEXTS.starting());
+
+        tryToClose();
+
+        assertEquals(List.of(TEXTS.starting()), headers(), "the installation goes on, and so does its window");
+        assertEquals(List.of(), buttons());
+        assertEquals(List.of(), exits);
+        started.countDown();
+        assertTrue(waitFor(() -> exits.size() == 1), "the program closes for the installer");
+        assertEquals(1, opened.size());
+    }
+
+    /** Closing may take a program a while, on a thread of its own; or it asks about unsaved work, and stays. */
+    @Test
+    void theWindowStaysWhileTheProgramClosesAndCanBeClosedIfItDoesNot() throws Exception {
+        started(Optional.empty(), false);
+
+        settled();
+        assertEquals(List.of(TEXTS.starting()), headers(), "nobody goes on working in a program that is closing");
+        assertEquals(List.of(TEXTS.close()), buttons());
+        onFx(() -> {
+            prompt.checkNow();
+            return null;
+        });
+        settled();
+        assertEquals(1, looks.get(), "and nobody starts a second installer");
+
+        press(TEXTS.close());
+
+        assertEquals(List.of(), headers());
+        onFx(() -> {
+            prompt.checkNow();
+            return null;
+        });
+        await(TEXTS.available().formatted("2.5.0", "App"));
+    }
+
+    @Test
+    void aRequiredUpdateWhoseInstallerHasStartedIsNotOfferedAgain() throws Exception {
+        started(Optional.of(Version.of("2.5.0")), true);
+        assertTrue(waitFor(() -> buttons().equals(List.of(TEXTS.close()))));
+
+        tryToClose();
+
+        settled();
+        assertEquals(List.of(), headers(), "its installer already waits for the program to close");
+    }
+
+    @Test
+    void aProgramThatFailsToCloseIsNotLeftBehindTheWindow() throws Exception {
+        onExit = () -> {
+            throw new IllegalStateException("Expected in this test: the program could not close");
+        };
+        started(Optional.empty(), false);
+
+        assertTrue(waitFor(() -> buttons().equals(List.of(TEXTS.close()))));
+        tryToClose();
+        assertEquals(List.of(), headers());
+    }
+
+    /** As a program does that goes on in its tray and asks there whether to close: it shows itself first. */
+    @Test
+    void aQuestionTheProgramAsksBeforeItClosesCanBeAnsweredAfterTheTray() throws Exception {
+        questionOnClosing(() -> {
+            owner.show();
+            ask("Close?", owner);
+        });
+    }
+
+    @Test
+    void aQuestionOfNoWindowCanBeAnsweredWhenTheMainOneIsShownAfterIt() throws Exception {
+        questionOnClosing(() -> {
+            Platform.runLater(owner::show);
+            ask("Close?", null);
+        });
+    }
+
+    private void questionOnClosing(Runnable asking) throws Exception {
+        CountDownLatch end = latch();
+        answers.add(wholeFile(end));
+        mainWindow();
+        onExit = asking;
+        offer(onWindows(List::of, opened::add), Optional.empty(), false);
+        press(TEXTS.updateNow());
+        assertTrue(waitFor(() -> asked.size() == 1));
+        toTheTray(true);
+
+        end.countDown();
+
+        await("Close?");
+        assertTrue(waitFor(() -> onFx(owner::isShowing)));
+        settled();
+        assertEquals(List.of("Close?"), headers(), "nothing lies over the question");
+        press("OK");
+        settled();
+        assertEquals(List.of(), headers(), "and nothing comes after it");
+        // The program stayed, and a person who looks for updates in it is answered.
+        onFx(() -> {
+            prompt.checkNow();
+            return null;
+        });
+        await(TEXTS.available().formatted("2.5.0", "App"));
+    }
+
+    /** A PIN, say. The one opened last is the one on top, and the one that can be used. */
+    @Test
+    void aWindowTheProgramOpensAsItComesBackLiesOverTheDownload() throws Exception {
+        CountDownLatch timeIsUp = latch();
+        answers.add(silentAfter(RECEIVED, timeIsUp));
+        mainWindow();
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+        toTheTray(true);
+
+        Platform.runLater(() -> {
+            owner.show();
+            ask("PIN?", owner);
+        });
+
+        await("PIN?");
+        settled();
+        assertEquals(List.of(TEXTS.downloading(), "PIN?"), headers());
+        press("OK");
+        assertEquals(List.of(TEXTS.downloading()), headers());
+    }
+
+    @Test
+    void aDownloadThatFailsInTheMomentTheMainWindowIsShownDoesNotBringItsWindowBack() throws Exception {
+        CountDownLatch timeIsUp = latch();
+        answers.add(silentAfter(RECEIVED, timeIsUp));
+        mainWindow();
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+        Thread worker = worker();
+        toTheTray(true);
+
+        onFx(() -> {
+            timeIsUp.countDown();
+            worker.join(TimeUnit.SECONDS.toMillis(5));
+            owner.show();
+            return null;
+        });
+
+        await(TEXTS.downloadFailed());
+        assertEquals(List.of(TEXTS.downloadFailed()), headers());
+    }
+
+    @Test
+    void theWindowStaysAwayWhenTheMainOneIsOnlyShownForAMoment() throws Exception {
+        CountDownLatch timeIsUp = latch();
+        answers.add(silentAfter(RECEIVED, timeIsUp));
+        mainWindow();
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+        toTheTray(true);
+
+        onFx(() -> {
+            owner.show();
+            owner.hide();
+            return null;
+        });
+
+        settled();
+        assertEquals(List.of(), headers());
+        toTheTray(false);
+        assertEquals(List.of(TEXTS.downloading()), headers());
+    }
+
+    /** Nothing is started there: the person finishes the installation. */
+    @Test
+    void whereTheInstallerIsOnlyOpenedTheWindowSaysNothingOfStartingIt() throws Exception {
+        List<String> said = new CopyOnWriteArrayList<>();
+        answers.add((uri, from) -> new Download.Opened(200, -1, new ByteArrayInputStream(FILE)));
+        offer(program().system(Os.LINUX, command -> {
+            try {
+                said.addAll(headers());
+            } catch (Exception failure) {
+                throw new IOException(failure);
+            }
+        }), Optional.empty(), false);
+
+        press(TEXTS.downloadInstaller());
+
+        await(TEXTS.openedInstaller());
+        assertEquals(List.of(TEXTS.downloading()), said);
+    }
+
+    @Test
+    void lookingForUpdatesDuringADownloadOpensNothingOverIt() throws Exception {
+        answers.add(silentAfter(RECEIVED, latch()));
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+
+        onFx(() -> {
+            prompt.checkNow();
+            return null;
+        });
+
+        settled();
+        assertEquals(1, looks.get());
+        assertEquals(List.of(TEXTS.downloading()), headers());
+    }
+
+    @Test
+    void theWindowOfADownloadCanBeClosedWithoutItsButton() throws Exception {
+        CountDownLatch timeIsUp = latch();
+        answers.add(silentAfter(RECEIVED, timeIsUp));
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+        Thread worker = worker();
+
+        tryToClose();
+
+        assertEquals(List.of(), headers());
+        timeIsUp.countDown();
+        worker.join(TimeUnit.SECONDS.toMillis(10));
+        assertEquals(List.of(), headers(), "closing the window is cancelling");
+    }
+
+    /** As a program does that goes to the tray: JavaFX takes the windows it owns with it and brings none back. */
+    @Test
+    void theWindowOfADownloadComesBackWithTheProgramsOwn() throws Exception {
+        CountDownLatch timeIsUp = latch();
+        answers.add(silentAfter(RECEIVED, timeIsUp));
+        mainWindow();
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        goneSilent();
+
+        for (int i = 0; i < 2; i++) {
+            toTheTray(true);
+            assertEquals(List.of(), headers());
+            toTheTray(false);
+            await(TEXTS.downloading());
+            assertEquals(List.of(TEXTS.downloading()), headers());
+        }
+        timeIsUp.countDown();
+
+        await(TEXTS.downloadFailed());
+        assertEquals(List.of(TEXTS.downloadFailed()), headers());
+    }
+
+    @Test
+    void aDownloadThatEndsInTheTrayLeavesNoWindowToComeBack() throws Exception {
+        CountDownLatch end = latch();
+        answers.add(wholeFile(end));
+        mainWindow();
+        offer(onLinux(), Optional.empty(), false);
+        press(TEXTS.downloadInstaller());
+        assertTrue(waitFor(() -> asked.size() == 1));
+        toTheTray(true);
+
+        end.countDown();
+        await(TEXTS.openedInstaller());
+        press(TEXTS.ok());
+        toTheTray(false);
+
+        settled();
+        assertEquals(List.of(), headers());
+        onFx(() -> {
+            prompt.checkNow();
+            return null;
+        });
+        await(TEXTS.available().formatted("2.5.0", "App"));
     }
 
     @Test
@@ -445,10 +809,64 @@ class DownloadWindowTest {
 
     /** Where the installer is run; here it never is. */
     private AppUpdater.Builder onWindows(Supplier<List<String>> alongside) {
+        return onWindows(alongside, command -> {
+            throw new IOException("Not in a test");
+        });
+    }
+
+    private interface Starting {
+        void start(List<String> command) throws IOException, InterruptedException;
+    }
+
+    private AppUpdater.Builder onWindows(Supplier<List<String>> alongside, Starting installer) {
         return program().system(Os.WINDOWS, opened::add).alongside(alongside)
                 .launch(new InstallerLaunch(command -> {
-                    throw new IOException("Not in a test");
+                    try {
+                        installer.start(command);
+                    } catch (InterruptedException stopped) {
+                        throw new InterruptedIOException("Stopped");
+                    }
                 }));
+    }
+
+    /** A download that ended well where the installer is run, up to the program being asked to close. */
+    private void started(Optional<Version> minimum, boolean enforce) throws Exception {
+        answers.add((uri, from) -> new Download.Opened(200, -1, new ByteArrayInputStream(FILE)));
+        offer(onWindows(List::of, opened::add), minimum, enforce);
+        press(TEXTS.updateNow());
+        assertTrue(waitFor(() -> exits.size() == 1), "the program closes for the installer");
+        assertEquals(1, opened.size());
+    }
+
+    /** A question of the program's own, which waits for its answer. */
+    private static void ask(String question, Window over) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setHeaderText(question);
+        alert.getButtonTypes().setAll(new ButtonType("OK"));
+        if (over != null) {
+            alert.initOwner(over);
+        }
+        alert.showAndWait();
+    }
+
+    private void mainWindow() throws Exception {
+        owner = onFx(() -> {
+            Stage stage = new Stage();
+            stage.setScene(new Scene(new Pane(), 600, 400));
+            stage.show();
+            return stage;
+        });
+    }
+
+    private void toTheTray(boolean hidden) throws Exception {
+        onFx(() -> {
+            if (hidden) {
+                owner.hide();
+            } else {
+                owner.show();
+            }
+            return null;
+        });
     }
 
     /** Opens the window that offers the release. */
@@ -458,8 +876,13 @@ class DownloadWindowTest {
                 Optional.of(URI.create("https://github.com/o/a/releases/tag/v2.5.0")),
                 new Release.Installer("App-setup.exe", URI.create("https://github.com/o/a/releases/download/x/App-setup.exe"),
                         FILE.length, Optional.of(sha256)), false, minimum);
-        prompt = UpdatePrompt.create(program.source(() -> Optional.of(release)).build(), null).language("en")
-                .enforceRequired(enforce).onExit(() -> { });
+        prompt = UpdatePrompt.create(program.source(() -> {
+            looks.incrementAndGet();
+            return Optional.of(release);
+        }).build(), owner).language("en").enforceRequired(enforce).onExit(() -> {
+            exits.add("asked to close");
+            onExit.run();
+        });
         onFx(() -> {
             prompt.checkNow();
             return null;
@@ -479,7 +902,20 @@ class DownloadWindowTest {
                 .filter(thread -> thread.getName().equals("update-download")).findFirst().orElseThrow();
     }
 
+    private static void ended(Thread worker) throws Exception {
+        worker.join(TimeUnit.SECONDS.toMillis(10));
+        assertFalse(worker.isAlive(), "the worker has ended");
+    }
+
     // ---------------------------------------------------------------------------------- the windows
+
+    /** Lets what is queued on the JavaFX thread open its windows, and what those queue in turn. */
+    private static void settled() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            onFx(() -> null);
+            Thread.sleep(30);
+        }
+    }
 
     private static <T> T onFx(Callable<T> work) throws Exception {
         CompletableFuture<T> result = new CompletableFuture<>();
@@ -526,6 +962,16 @@ class DownloadWindowTest {
             }
         }
         fail("No button \"" + button + "\" on the screen");
+    }
+
+    /** Closes the one window on the screen the ways that need no button of it: its X, and then Escape. */
+    private static void tryToClose() throws Exception {
+        onFx(() -> {
+            Window window = dialogs().get(0).getScene().getWindow();
+            window.fireEvent(new WindowEvent(window, WindowEvent.WINDOW_CLOSE_REQUEST));
+            window.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ESCAPE, false, false, false, false));
+            return null;
+        });
     }
 
     private static void await(String header) throws Exception {

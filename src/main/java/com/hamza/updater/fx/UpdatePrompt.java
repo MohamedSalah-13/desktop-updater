@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -494,6 +495,14 @@ public final class UpdatePrompt {
         dialog.getDialogPane().getButtonTypes().setAll(cancel);
         dress(dialog);
         AtomicBoolean cancelled = new AtomicBoolean();
+        // A main window that is hidden, as by a program that goes to its tray, takes this one with it, and
+        // JavaFX does not bring it back. Shown at once and not in a turn of its own: a question the program
+        // asks as it comes back then opens above this window, where it can be answered.
+        ChangeListener<Boolean> withOwner = (property, was, shown) -> {
+            if (shown && dialog.getResult() == null && !dialog.isShowing()) {
+                dialog.show();
+            }
+        };
 
         Thread worker = new Thread(() -> {
             Path installer;
@@ -506,17 +515,17 @@ public final class UpdatePrompt {
                 Platform.runLater(() -> {
                     // Whether the person cancelled is the window's to say and not the failure's: a connection may
                     // run out of time only after they closed the window, and that is no news to them.
-                    if (cancelled.get()) {
-                        cancelled(available);
-                    } else {
+                    if (!cancelled.get()) {
                         failed(dialog, available, texts.downloadFailed(), failure, true);
                     }
                 });
                 return;
             }
-            if (cancelled.get()) {
-                // Cancelled in the moment the download ended: nothing is installed behind a closed window.
-                Platform.runLater(() -> cancelled(available));
+            // Asked where the person cancels, so that they either did by now or no longer can: nothing is
+            // installed behind a closed window.
+            boolean goesOn = CompletableFuture.supplyAsync(() -> !cancelled.get() && hold(dialog, bar),
+                    Platform::runLater).join();
+            if (!goesOn) {
                 return;
             }
             if (!updater.canInstall()) {
@@ -531,18 +540,23 @@ public final class UpdatePrompt {
                 Platform.runLater(() -> handedOver(dialog, available, installer, worked));
                 return;
             }
-            Platform.runLater(() -> {
-                dialog.setHeaderText(texts.starting());
-                bar.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
-                dialog.getDialogPane().lookupButton(cancel).setDisable(true);
-            });
             try {
                 updater.install(installer);
             } catch (IOException | RuntimeException failure) {
                 Platform.runLater(() -> failed(dialog, available, texts.installFailed(), failure, false));
                 return;
             }
-            Platform.runLater(this::close);
+            Platform.runLater(() -> {
+                // From here on the program may ask its own questions, and this window must not come over them.
+                if (owner != null) {
+                    owner.showingProperty().removeListener(withOwner);
+                }
+                try {
+                    close();
+                } finally {
+                    letGo(dialog);
+                }
+            });
         }, "update-download");
         worker.setDaemon(true);
 
@@ -552,30 +566,69 @@ public final class UpdatePrompt {
         };
         dialog.getDialogPane().lookupButton(cancel).addEventFilter(ActionEvent.ACTION, pressed -> stop.run());
         dialog.setOnCloseRequest(closing -> stop.run());
-        dialog.setOnHidden(hidden -> showing = false);
+        // Said when the window is closed for good, and not when it is hidden with its owner.
+        dialog.setOnHidden(closed -> {
+            showing = false;
+            if (owner != null) {
+                owner.showingProperty().removeListener(withOwner);
+            }
+            // Cancelling does not get a person past an update that is the only way on. It is offered now and
+            // not when the worker ends: a read that waits on the network does not for up to a minute.
+            if (cancelled.get() && onlyWayOn(available)) {
+                Platform.runLater(() -> offerFound(available, false));
+            }
+        });
+        if (owner != null) {
+            owner.showingProperty().addListener(withOwner);
+        }
         showing = true;
         dialog.show();
         worker.start();
     }
 
     /**
-     * Cancelling does not get a person past an update that is the only way on. A read that waits on the network
-     * ends up to a minute after its window: by then they may have asked for the update again, and it is not
-     * offered a second time over that.
+     * The download has ended and its installer is about to start: from here on the window cannot be closed.
+     * JavaFX lets the X and Escape close one that has a button for cancelling, also when that is disabled.
+     *
+     * @return true, for the worker that asked
      */
-    private void cancelled(CheckResult.Available available) {
-        if (onlyWayOn(available)) {
-            offerFound(available, false);
+    private boolean hold(Dialog<ButtonType> progress, ProgressBar bar) {
+        progress.getDialogPane().getButtonTypes().clear();
+        if (updater.canInstall()) {
+            progress.setHeaderText(texts.starting());
+            bar.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
         }
+        return true;
+    }
+
+    /**
+     * The program was asked to close. That may take it a while, and the window stays until it has; or it asked
+     * about unsaved work and stays after all, and then the person can close the window again.
+     */
+    private void letGo(Dialog<ButtonType> progress) {
+        if (!progress.isShowing()) {
+            // It went with the main window and is not brought back.
+            dismiss(progress);
+            return;
+        }
+        progress.setOnCloseRequest(null);
+        progress.getDialogPane().getButtonTypes().setAll(new ButtonType(texts.close(), ButtonBar.ButtonData.CANCEL_CLOSE));
+    }
+
+    /** Closes the window of a download that is over; nobody cancelled it. */
+    private static void dismiss(Dialog<ButtonType> progress) {
+        progress.setOnCloseRequest(null);
+        // Closes it as well. Without an answer JavaFX does not close a window that has no button for it.
+        progress.setResult(ButtonType.CLOSE);
     }
 
     /**
      * Linux and macOS: the installer is downloaded and the system was asked to open it. The person is told
      * where it is either way - a system with nothing to open it with still has the file.
      */
-    private void handedOver(Dialog<?> progress, CheckResult.Available available, Path installer, boolean opened) {
-        progress.setOnCloseRequest(null);
-        progress.close();
+    private void handedOver(Dialog<ButtonType> progress, CheckResult.Available available, Path installer,
+                            boolean opened) {
+        dismiss(progress);
         // A path reads left to right, in an Arabic window too.
         message(Alert.AlertType.INFORMATION, opened ? texts.openedInstaller() : texts.openFailed(),
                 "‪" + installer + "‬");
@@ -587,11 +640,10 @@ public final class UpdatePrompt {
     }
 
     /** @param again whether to offer trying again: a download goes on from where it stopped */
-    private void failed(Dialog<?> progress, CheckResult.Available available, String what, Exception failure,
-                        boolean again) {
+    private void failed(Dialog<ButtonType> progress, CheckResult.Available available, String what,
+                        Exception failure, boolean again) {
         Release release = available.release();
-        progress.setOnCloseRequest(null);
-        progress.close();
+        dismiss(progress);
         ButtonType retry = new ButtonType(texts.retry(), ButtonBar.ButtonData.OK_DONE);
         ButtonType open = new ButtonType(texts.openPage(), again ? ButtonBar.ButtonData.LEFT : ButtonBar.ButtonData.OK_DONE);
         ButtonType close = new ButtonType(texts.cancel(), ButtonBar.ButtonData.CANCEL_CLOSE);
