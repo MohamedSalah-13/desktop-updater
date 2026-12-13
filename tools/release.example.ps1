@@ -14,12 +14,14 @@
     .\packaging\release.ps1 -CreateTag    # tags HEAD first
     .\packaging\release.ps1 -Required     # every older copy must install it; no "Skip this version"
     .\packaging\release.ps1 -VerifyOnly   # which release is an installed copy offered right now?
+    .\packaging\release.ps1 -SignOthers   # signs the installers a workflow added to the newest release
 #>
 param(
     [switch]$DryRun,
     [switch]$SkipBuild,
     [switch]$CreateTag,
     [switch]$VerifyOnly,
+    [switch]$SignOthers,
     [switch]$Required,
     [switch]$PreRelease
 )
@@ -57,6 +59,8 @@ $release = @{
 # name exactly as AppUpdater.builder("...") has it, and where the key file is (never inside a repository):
 #   $release.AppName    = 'My Program'
 #   $release.SigningKey = Join-Path $env:USERPROFILE '.desktop-updater\release-signing.key'
+# Its Linux and macOS installers are built on GitHub, where the key must never be: once they are in the
+# release, -SignOthers signs them from this computer (with -VerifyOnly it only says what is signed).
 # --------------------------------------------------------------------------------------------------
 
 # desktop-updater is looked for beside the repository, wherever in it this script sits.
@@ -69,6 +73,15 @@ if (-not $updaterHome) {
 $shared = Join-Path $updaterHome 'tools\publish-release.ps1'
 if (-not (Test-Path -LiteralPath $shared)) {
     throw "desktop-updater was not found at $updaterHome. Clone https://github.com/MohamedSalah-13/desktop-updater beside this project, or set DESKTOP_UPDATER_HOME."
+}
+
+if ($SignOthers) {
+    $signing = @{ AppName = $release.AppName; SigningKey = $release.SigningKey; VerifyOnly = $VerifyOnly }
+    # The release installed copies read, which a program with a separate repository for releases has there.
+    if ($release.ReleasesRepository) { $signing.Repository = $release.ReleasesRepository }
+    elseif ($release.Repository) { $signing.Repository = $release.Repository }
+    & (Join-Path $updaterHome 'tools\sign-release.ps1') -ProjectDir $project @signing
+    return
 }
 
 & $shared -ProjectDir $project @release @PSBoundParameters

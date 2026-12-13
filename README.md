@@ -212,7 +212,7 @@ mvn verify
 | Say what is new after an update | `AppUpdater.builder(...).releaseNotes(ReleaseNotes.bundledWith(Main.class))` |
 | A «What's new» button that lists every release | `updates.whatsNew()` |
 | Say an installed update in the program's own way instead of the window | `updates.onUpdated(news -> ...)` |
-| Accept only releases signed with your key | `AppUpdater.builder(...).signedBy("...")` |
+| Accept only releases signed with one of your keys | `AppUpdater.builder(...).signedBy("...", "...")` |
 | No JavaFX window | `updater.check()`, then `download(...)`, then `install(...)` from a background thread |
 
 The manifest file:
@@ -374,17 +374,27 @@ is forged, for example if someone takes over your GitHub account and publishes a
 signing, the program carries your public key, and it is only offered a release you signed with your private
 key, which is never on GitHub at all.
 
-1. Create the key once (saved by default in `%USERPROFILE%\.desktop-updater\release-signing.key`):
+1. Create two keys, once. The first signs your releases and is saved by default in
+   `%USERPROFILE%\.desktop-updater\release-signing.key`. The second is a spare for the day the first is lost
+   or leaked: write it straight to a USB drive, and keep the drive somewhere else:
 
    ```powershell
    .\tools\signing-key.ps1 -New
+   .\tools\signing-key.ps1 -New -KeyFile E:\release-signing-spare.key
    ```
 
-2. Put the public key the script prints into the program's code:
+2. Put both public keys the script prints into the program's code. A release signed with **either** is
+   accepted:
 
    ```java
-   AppUpdater.builder("File Transfer").source(...).signedBy("MCowBQYDK2VwAyEA...").build();
+   AppUpdater.builder("File Transfer").source(...)
+           .signedBy("MCowBQYDK2VwAyEA...",      // the key releases are signed with
+                     "MCowBQYDK2VwAyEA...")      // the spare
+           .build();
    ```
+
+   `signedBy` takes one key as well, or more than two. A text that is not a key, or the same key twice, is
+   refused when the program starts.
 
 3. In the project's `packaging/release.ps1`, add the program's name (exactly as in `builder("...")`) and
    where the key is:
@@ -397,14 +407,23 @@ key, which is never on GitHub at all.
    From then on the script signs every file it publishes, puts the signature next to it as `<file>.sig`,
    and checks it before and after publishing.
 
+4. If the program is published for Linux or macOS too, sign those installers once the workflow has added
+   them to the release ([below](#signing-the-linux-and-macos-files)).
+
 Before turning it on:
 
-- **The key file is a secret and the only copy.** It never goes into any repository; keep a backup somewhere
-  safe. If it is lost you cannot sign any release, and installed copies that carry its public half will not
-  accept any other.
+- **A key file is a secret and the only copy.** It never goes into any repository, nor into GitHub's
+  secrets; keep a backup somewhere safe. Installed copies accept only the keys they carry: lose them all and
+  no release reaches those copies again.
+- **The spare has to be there from the first signed version.** A copy knows only the keys it was built with,
+  so a spare added later does nothing for the copies installed before it.
+- **If the key is lost or leaked**, sign the next release with the spare (`$release.SigningKey`), and build
+  that version with the spare and a new spare in `signedBy`, without the old key. A leaked key goes on being
+  accepted by every copy until that copy is updated, so publish that release with `-Required`.
 - **From the first release with `signedBy`, every release must be signed**, or installed copies are offered
-  no update at all (the reason shows in «Check now»). `release.ps1 -VerifyOnly` says whether a release is
-  signed.
+  no update at all (the reason shows in «Check now»). `release.ps1 -VerifyOnly` says whether a release's
+  Windows installer is signed, and `release.ps1 -SignOthers -VerifyOnly` checks the signature of every
+  installer it has.
 - **Older copies do not check.** The protection starts with whoever installed a release that carries the
   key; copies before that accept any release, as before.
 - What is signed: the program's name, the version number, and the installer's SHA-256 and size. So one
@@ -482,6 +501,42 @@ jobs:
   `tools/Packaging.psm1` (the same commit as in `uses:`).
 - **Pin the call to a commit, not to `main`**, so no project's build changes without a pull request in it.
 
+#### Signing the Linux and macOS files
+
+The workflow adds these files to the release without a signature, and it has to: a key that can be used on
+GitHub's machines is within reach of whoever takes over the account. A program that uses `signedBy` is
+therefore offered nothing on Linux and macOS until you sign them on your own computer, once the workflow has
+finished:
+
+```powershell
+.\packaging\release.ps1 -SignOthers               # the newest published release
+.\packaging\release.ps1 -SignOthers -VerifyOnly   # only says what is signed, and whether it holds
+```
+
+That calls `tools/sign-release.ps1` with the `AppName` and `SigningKey` of the project's `release.ps1`. A
+`release.ps1` copied before this existed takes `-SignOthers` from `tools/release.example.ps1`, or the script
+is run by itself from the project's folder, which is also how an older release is signed:
+
+```powershell
+..\desktop-updater\tools\sign-release.ps1 -AppName 'File Transfer' -Tag v2.5.0
+```
+
+For a program with a separate `ReleasesRepository`, `-SignOthers` signs the release there, which is the one
+installed copies read. The script run by itself is told which: `-Repository owner/my-program-releases`.
+
+1. It downloads the release's installers that have no `<file>.sig`, and compares each one with the SHA-256
+   and the size GitHub publishes.
+2. It shows each file's size, SHA-256, and who added it and when, and signs it only if you type `yes`.
+   **These files were built on another computer, and your signature tells every customer they are yours.**
+   Compare the SHA-256 with the file GitHub Actions kept with the run that built it
+   (`gh run download <run> -D actions`, then `Get-FileHash`): a file swapped in the release is not the same.
+3. It uploads the signatures and nothing else, then reads them back and checks them the way the program does.
+
+A signature that is already there and does not hold stops the script before it signs anything: the file was
+replaced after it was signed, or the name or the key is not the one it was signed with. Running the workflow
+again for a signed release replaces its files, and is the usual harmless reason; the message says how to
+remove the old signature and sign again.
+
 ### Programs shipped as a zip
 
 A program the customer unzips and runs in place, with no installer, publishes each release as a zip of its
@@ -542,6 +597,7 @@ its top. The shared script is taken from the desktop-updater clone next to the p
 .\packaging\release.ps1 -CreateTag    # creates the tag at HEAD first
 .\packaging\release.ps1 -Required     # a required release: no «Skip» for older copies
 .\packaging\release.ps1 -VerifyOnly   # which release installed copies are offered now, and why
+.\packaging\release.ps1 -SignOthers   # signs the Linux and macOS installers added since
 ```
 
 «What's new» is taken from `docs/release-notes/v<version>.md` if it exists, otherwise from the list of

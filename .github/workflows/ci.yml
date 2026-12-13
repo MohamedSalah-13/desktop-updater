@@ -30,6 +30,16 @@ jobs:
       - name: Build and run tests
         run: mvn -B -ntp verify
 
+      # tools/sign-release.ps1 runs on the publisher's computer, which is Windows, and signs with the
+      # library's own code: here, where the JDK is. Something in the tests stands in for GitHub.
+      - name: Signing script tests in PowerShell 7
+        shell: pwsh
+        run: ./tools/tests/SignRelease.Tests.ps1
+
+      - name: Signing script tests in Windows PowerShell 5.1
+        shell: powershell
+        run: ./tools/tests/SignRelease.Tests.ps1
+
   packaging:
     name: Packaging module (${{ matrix.os }})
     # tools/Packaging.psm1 runs in the programs' packaging scripts on all three systems, and on Windows

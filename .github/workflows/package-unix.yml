@@ -18,6 +18,10 @@ name: Packages (Linux, macOS)
 #         files: target/installer/MyProgram-*
 #         tag: ${{ github.event.release.tag_name || inputs.tag }}
 #
+# The files go into the release without a signature, and the publisher's signing key must never be given to a
+# workflow: keeping it off GitHub is what a signature is worth. A program that says .signedBy("...") is offered
+# them once the publisher has run tools/sign-release.ps1 on their own computer.
+#
 # The script names its own files (MyProgram-<version>-linux-x64.deb and so on): the program's updater
 # looks for them by name, so nothing here renames them.
 on:
