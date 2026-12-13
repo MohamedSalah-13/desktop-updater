@@ -9,6 +9,8 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,7 +47,7 @@ public final class AppUpdater {
     private final Download download;
     private final InstallerLaunch launch;
     private final Supplier<List<String>> alongside;
-    private final Optional<String> publicKey;
+    private final List<String> publicKeys;
     private final SignatureFetch signatures;
     private final ReentrantLock downloading = new ReentrantLock();
     private final Os os;
@@ -61,7 +63,7 @@ public final class AppUpdater {
     private AppUpdater(Builder builder) {
         this.os = builder.os;
         this.opener = builder.opener;
-        this.publicKey = builder.publicKey;
+        this.publicKeys = builder.publicKeys;
         this.signatures = builder.signatures;
         this.alongside = builder.alongside;
         this.appName = builder.appName;
@@ -97,7 +99,7 @@ public final class AppUpdater {
         try {
             Optional<Release> latest = source.latest();
             if (latest.isPresent() && latest.get().version().isNewerThan(current.get())) {
-                Optional<String> refusal = publicKey.isPresent() ? unsigned(latest.get()) : Optional.empty();
+                Optional<String> refusal = publicKeys.isEmpty() ? Optional.empty() : unsigned(latest.get());
                 if (refusal.isPresent()) {
                     return new CheckResult.Failed(refusal.get());
                 }
@@ -112,9 +114,9 @@ public final class AppUpdater {
     }
 
     /**
-     * Why a release is not the publisher's, for a program that carries the publisher's key; empty when its
-     * signature holds. The signature covers the published SHA-256 and size, and the download is checked
-     * against those same two, so a release that passes here cannot arrive as another file.
+     * Why a release is not the publisher's, for a program that carries the publisher's keys; empty when its
+     * signature holds with any one of them. The signature covers the published SHA-256 and size, and the
+     * download is checked against those same two, so a release that passes here cannot arrive as another file.
      */
     private Optional<String> unsigned(Release release) throws IOException {
         Release.Installer installer = release.installer();
@@ -131,8 +133,8 @@ public final class AppUpdater {
             return Optional.of(name + " is not signed; this program installs only releases signed by its publisher");
         }
         // A signature is under a hundred characters; anything long is not one.
-        if (signature.length() > 512 || !ReleaseSignature.verify(publicKey.get(), signature, appName,
-                release.version().toString(), installer.sha256().get(), installer.size())) {
+        if (signature.length() > 512 || publicKeys.stream().noneMatch(key -> ReleaseSignature.verify(key,
+                signature, appName, release.version().toString(), installer.sha256().get(), installer.size()))) {
             return Optional.of("The signature of " + name.toLowerCase(java.util.Locale.ROOT)
                     + " is not the publisher's; it is not offered");
         }
@@ -309,7 +311,7 @@ public final class AppUpdater {
         private Download download = new Download();
         private InstallerLaunch launch = new InstallerLaunch();
         private Supplier<List<String>> alongside = InstallerLaunch::runningAlongside;
-        private Optional<String> publicKey = Optional.empty();
+        private List<String> publicKeys = List.of();
         private ReleaseNotes releaseNotes = ReleaseNotes.none();
         private Os os = Os.current();
         private InstallerLaunch.Starter opener = command -> new ProcessBuilder(command)
@@ -385,15 +387,45 @@ public final class AppUpdater {
          * somebody who took over the place releases are published - without the private key - is ignored.
          *
          * <p>From the first version that says this on, every release has to be signed, or installed copies
-         * are offered nothing.
+         * are offered nothing. With one key, a key that is lost takes every installed copy with it; see
+         * {@link #signedBy(String, String...)} for a spare.
          *
          * @throws IllegalArgumentException when the text is not such a key
          */
         public Builder signedBy(String publicKey) {
-            if (publicKey == null || !ReleaseSignature.isPublicKey(publicKey)) {
-                throw new IllegalArgumentException("Not a public key from ReleaseSignature keygen");
+            return signedBy(publicKey, new String[0]);
+        }
+
+        /**
+         * The publisher's public keys, when there is more than one: the key releases are signed with, and a
+         * spare whose private half is kept somewhere else and offline. A release is accepted when its
+         * signature holds with <b>any</b> of them, so a publisher whose key is lost or leaked signs the next
+         * release with the spare, and copies that carry both are offered it.
+         *
+         * <p>A copy knows only the keys it was built with: a spare helps the copies whose version already
+         * carried it. A leaked key goes on being accepted by a copy until that copy is updated to a version
+         * that no longer carries it.
+         *
+         * <p>A later call replaces the keys of an earlier one; all of them are said in one call.
+         *
+         * @throws IllegalArgumentException when any of the texts is not such a key, or one is there twice -
+         *                                  the same key again is no spare
+         */
+        public Builder signedBy(String publicKey, String... others) {
+            List<String> given = new ArrayList<>();
+            given.add(publicKey);
+            given.addAll(Arrays.asList(others));
+            List<String> keys = new ArrayList<>();
+            for (String key : given) {
+                if (key == null || !ReleaseSignature.isPublicKey(key)) {
+                    throw new IllegalArgumentException("Not a public key from ReleaseSignature keygen");
+                }
+                if (keys.contains(key.strip())) {
+                    throw new IllegalArgumentException("The same public key twice; a spare is another key");
+                }
+                keys.add(key.strip());
             }
-            this.publicKey = Optional.of(publicKey.strip());
+            this.publicKeys = List.copyOf(keys);
             return this;
         }
 

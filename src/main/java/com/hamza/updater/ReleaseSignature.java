@@ -140,9 +140,11 @@ public final class ReleaseSignature {
                   Signs an installer. The signature goes to <installer>.sig unless --out says otherwise.
               verify --public <key> --app <name> --version <x.y.z> --file <installer> [--sig <file>]
                   Says whether a signature is the publisher's. Exit code 0 when it is.
+              verify --public <key> --app <name> --version <x.y.z> --sha256 <hash> --size <bytes> --sig <file>
+                  The same without the installer, from what its release publishes of it.
 
-            Keep the key file out of every repository, and keep a copy somewhere safe: programs that carry
-            its public key accept no release signed with another.
+            Keep the key file out of every repository, and keep a copy somewhere safe: a program accepts only
+            releases signed with a key whose public half it carries.
             """;
 
     /** Exit code 0 on success, 1 for a signature that is not valid, 2 for a mistake in the call. */
@@ -188,11 +190,22 @@ public final class ReleaseSignature {
                     return 0;
                 }
                 case "verify" -> {
-                    Path file = Path.of(need(options, "file"));
-                    Path sig = options.containsKey("sig") ? Path.of(options.get("sig"))
-                            : file.resolveSibling(file.getFileName() + ".sig");
+                    String hash;
+                    long size;
+                    Path sig;
+                    if (options.containsKey("sha256")) {
+                        hash = need(options, "sha256");
+                        size = Long.parseLong(need(options, "size"));
+                        sig = Path.of(need(options, "sig"));
+                    } else {
+                        Path file = Path.of(need(options, "file"));
+                        hash = sha256(file);
+                        size = Files.size(file);
+                        sig = options.containsKey("sig") ? Path.of(options.get("sig"))
+                                : file.resolveSibling(file.getFileName() + ".sig");
+                    }
                     boolean valid = verify(need(options, "public"), Files.readString(sig, StandardCharsets.US_ASCII),
-                            need(options, "app"), need(options, "version"), sha256(file), Files.size(file));
+                            need(options, "app"), need(options, "version"), hash, size);
                     System.out.println(valid ? "valid" : "NOT VALID");
                     return valid ? 0 : 1;
                 }

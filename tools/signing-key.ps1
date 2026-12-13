@@ -17,10 +17,16 @@
         expect a signature accept nothing else;
       * one key can sign several programs: the program's name is part of what is signed.
 
+    Make a second one as a spare, on a drive that is kept offline and somewhere else, and give the program
+    both public keys: .signedBy("<current>", "<spare>"). A release signed with either is accepted, so a key
+    that is lost or leaked can be replaced. Only copies built with the spare in them know it, so it goes in
+    from the first version that is signed.
+
     Needs a JDK 17 or newer on PATH.
 
 .EXAMPLE
     .\tools\signing-key.ps1 -New
+    .\tools\signing-key.ps1 -New -KeyFile E:\release-signing-spare.key
     .\tools\signing-key.ps1 -Public
 #>
 [CmdletBinding()]

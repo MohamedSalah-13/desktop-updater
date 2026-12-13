@@ -24,6 +24,7 @@ class ReleaseSignatureTest {
 
     private static String privateKey;
     private static String publicKey;
+    private static String otherPrivateKey;
     private static String otherPublicKey;
 
     @TempDir
@@ -34,7 +35,9 @@ class ReleaseSignatureTest {
         String[] pair = ReleaseSignature.generate();
         privateKey = pair[0];
         publicKey = pair[1];
-        otherPublicKey = ReleaseSignature.generate()[1];
+        String[] other = ReleaseSignature.generate();
+        otherPrivateKey = other[0];
+        otherPublicKey = other[1];
     }
 
     @Test
@@ -93,6 +96,19 @@ class ReleaseSignatureTest {
                 "--version", "2.5.0", "--file", installer.toString()}));
         assertEquals(1, ReleaseSignature.run(new String[] {"verify", "--public", ours, "--app", "My App",
                 "--version", "2.5.1", "--file", installer.toString()}));
+
+        // Without the file, from what a release publishes of it.
+        String hash = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(new byte[5000]));
+        assertEquals(0, ReleaseSignature.run(new String[] {"verify", "--public", ours, "--app", "My App",
+                "--version", "2.5.0", "--sha256", hash, "--size", "5000", "--sig", sig.toString()}));
+        assertEquals(1, ReleaseSignature.run(new String[] {"verify", "--public", ours, "--app", "My App",
+                "--version", "2.5.0", "--sha256", SHA, "--size", "5000", "--sig", sig.toString()}));
+        assertEquals(1, ReleaseSignature.run(new String[] {"verify", "--public", ours, "--app", "My App",
+                "--version", "2.5.0", "--sha256", hash, "--size", "5001", "--sig", sig.toString()}));
+        assertEquals(2, ReleaseSignature.run(new String[] {"verify", "--public", ours, "--app", "My App",
+                "--version", "2.5.0", "--sha256", hash, "--sig", sig.toString()}), "no size");
+
         Files.write(installer, new byte[5001]);
         assertEquals(1, ReleaseSignature.run(new String[] {"verify", "--public", ours, "--app", "My App",
                 "--version", "2.5.0", "--file", installer.toString()}), "the file changed after it was signed");
@@ -150,6 +166,49 @@ class ReleaseSignatureTest {
                     throw new java.io.IOException("HTTP 404");
                 }).build().check();
         assertInstanceOf(CheckResult.Failed.class, unreachable);
+    }
+
+    @Test
+    void aReleaseSignedWithAnyOfTheProgramsKeysIsOffered() throws Exception {
+        for (String key : List.of(privateKey, otherPrivateKey)) {
+            String signature = ReleaseSignature.sign(key, "App", "2.5.0", SHA, 1000);
+            AppUpdater updater = program(release(Optional.of(signature), Optional.empty(), Optional.of(SHA)))
+                    .signedBy(publicKey, otherPublicKey).build();
+            assertInstanceOf(CheckResult.Available.class, updater.check());
+        }
+    }
+
+    @Test
+    void aReleaseSignedWithNoneOfTheProgramsKeysIsNeverOffered() throws Exception {
+        String stranger = ReleaseSignature.sign(ReleaseSignature.generate()[0], "App", "2.5.0", SHA, 1000);
+        String spareOnAnotherVersion = ReleaseSignature.sign(otherPrivateKey, "App", "2.4.9", SHA, 1000);
+        for (String bad : List.of(stranger, spareOnAnotherVersion, "garbage")) {
+            CheckResult refused = program(release(Optional.of(bad), Optional.empty(), Optional.of(SHA)))
+                    .signedBy(publicKey, otherPublicKey).build().check();
+            assertTrue(assertInstanceOf(CheckResult.Failed.class, refused).reason().contains("not the publisher's"), bad);
+        }
+        CheckResult unsigned = program(release(Optional.empty(), Optional.empty(), Optional.of(SHA)))
+                .signedBy(publicKey, otherPublicKey).build().check();
+        assertTrue(assertInstanceOf(CheckResult.Failed.class, unsigned).reason().contains("not signed"));
+
+        // A copy knows only the keys it was built with: the spare is nothing to one that does not carry it.
+        String withSpare = ReleaseSignature.sign(otherPrivateKey, "App", "2.5.0", SHA, 1000);
+        assertInstanceOf(CheckResult.Failed.class, program(release(Optional.of(withSpare), Optional.empty(), Optional.of(SHA)))
+                .signedBy(publicKey).build().check());
+    }
+
+    @Test
+    void everyOneOfSeveralKeysHasToBeAKeyOfItsOwn() {
+        AppUpdater.Builder builder = AppUpdater.builder("App");
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy(null));
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy("not a key", publicKey));
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy(publicKey, "not a key"));
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy(publicKey, otherPublicKey, ""));
+        String missing = null;
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy(publicKey, missing));
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy(publicKey, privateKey), "a private key");
+        assertThrows(IllegalArgumentException.class, () -> builder.signedBy(publicKey, " " + publicKey + "\n"),
+                "the same key again is no spare");
     }
 
     @Test
