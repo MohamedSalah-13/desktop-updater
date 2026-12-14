@@ -1,5 +1,6 @@
 package com.hamza.updater;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -37,8 +38,13 @@ class FolderSwapTest {
     private Path updates;
 
     /** A batch file that adds its word to opened.txt beside the program's folder, and ends with the code. */
-    private static String program(String word, int exit) {
+    static String program(String word, int exit) {
         return "@echo " + word + ">>\"%~dp0..\\opened.txt\"\r\n@exit " + exit + "\r\n";
+    }
+
+    @AfterEach
+    void nothingIsLeftBehind() throws Exception {
+        TestFolders.remove(dir);
     }
 
     private void install(String oldWord) throws IOException {
@@ -70,10 +76,12 @@ class FolderSwapTest {
         assertTrue(closed.waitFor(10, TimeUnit.SECONDS));
         ZipFolder.Swap swap = ZipFolder.unpack(zip, program);
         Files.createDirectories(updates);
-        Path log = updates.resolve("update.log");
-        Path script = updates.resolve("apply-update.ps1");
-        InstallerLaunch.write(script, InstallerLaunch.folderScript(List.of(closed.pid()), swap, program, log));
-        Process run = new ProcessBuilder(InstallerLaunch.command(script)).directory(workingFolder.toFile())
+        InstallerLaunch.Handover files = InstallerLaunch.Handover.of(updates, Optional.of(program));
+        Path log = files.log();
+        Path script = files.script();
+        InstallerLaunch.write(script, InstallerLaunch.folderScript(List.of(closed.pid()), swap, program, files,
+                InstallerLaunch.Times.USUAL));
+        Process run = new ProcessBuilder(InstallerLaunch.command(script, "one")).directory(workingFolder.toFile())
                 .redirectErrorStream(true).start();
         String output = new String(run.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(run.waitFor(90, TimeUnit.SECONDS), output);
@@ -170,7 +178,7 @@ class FolderSwapTest {
 
         assertEquals(1, started.size());
         assertEquals("new", Files.readString(dir.resolve("My App.update").resolve("app").resolve("held.txt")));
-        byte[] script = Files.readAllBytes(updates.resolve("apply-update.ps1"));
+        byte[] script = Files.readAllBytes(InstallerLaunch.Handover.of(updates, Optional.of(program)).script());
         assertEquals((byte) 0xEF, script[0]);
         assertTrue(new String(script, StandardCharsets.UTF_8).contains("Move-Folder $staged $target"));
         // Without a program to open again there is no folder to replace.

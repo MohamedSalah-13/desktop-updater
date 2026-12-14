@@ -12,21 +12,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InstallerLaunchTest {
 
-    private static final Path LOG = Path.of("updates", "update.log");
+    private static final InstallerLaunch.Handover LOG = InstallerLaunch.Handover.of(Path.of("updates"), Optional.empty());
 
     @Test
     void waitsForBothProcessesThenInstallsThenReopens() {
         Path installer = Path.of("updates", "App-2.5.0-setup.exe");
         Path program = Path.of("App", "App.exe");
         String script = InstallerLaunch.script(List.of(4100L, 4096L), installer, InstallerKind.JPACKAGE,
-                Optional.of(program), LOG);
+                Optional.of(program), LOG, InstallerLaunch.Times.USUAL);
         assertTrue(script.contains("$waitFor = @(4100, 4096)"));
         assertTrue(script.contains("$installer = '" + installer + "'"));
         assertTrue(script.contains("$arguments = '/passive /norestart'"));
         assertTrue(script.contains("$program = '" + program + "'"));
         int wait = script.indexOf("Wait-Process");
         int install = script.indexOf("Start-Process -FilePath $installer");
-        int reopen = script.indexOf("Start-Process -FilePath $program");
+        int reopen = script.lastIndexOf("Start-Process -FilePath $program");
         assertTrue(0 < wait && wait < install && install < reopen);
     }
 
@@ -34,7 +34,7 @@ class InstallerLaunchTest {
     void aZipSwapsTheFoldersOnceTheProgramHasClosedAndSwapsThemBackWhenItDoesNotStart() {
         Path folder = Path.of("C:\\Apps\\O'Brien App");
         ZipFolder.Swap swap = new ZipFolder.Swap(folder, Path.of(folder + ".update"), Path.of(folder + ".previous"));
-        String script = InstallerLaunch.folderScript(List.of(4100L, 4096L), swap, folder.resolve("App.exe"), LOG);
+        String script = InstallerLaunch.folderScript(List.of(4100L, 4096L), swap, folder.resolve("App.exe"), LOG, InstallerLaunch.Times.USUAL);
         assertTrue(script.contains("$waitFor = @(4100, 4096)"));
         assertTrue(script.contains("$target = 'C:\\Apps\\O''Brien App'"));
         assertTrue(script.contains("$staged = 'C:\\Apps\\O''Brien App.update'"));
@@ -56,7 +56,7 @@ class InstallerLaunchTest {
     @Test
     void anMsiRunsThroughWindowsInstaller() {
         Path installer = Path.of("my updates", "App 2.5.0.msi");
-        String script = InstallerLaunch.script(List.of(1L), installer, InstallerKind.JPACKAGE, Optional.empty(), LOG);
+        String script = InstallerLaunch.script(List.of(1L), installer, InstallerKind.JPACKAGE, Optional.empty(), LOG, InstallerLaunch.Times.USUAL);
         assertTrue(script.contains("$installer = 'msiexec.exe'"));
         assertTrue(script.contains("$arguments = '/i \"" + installer + "\" /passive /norestart'"));
         assertTrue(script.contains("$program = ''"));
@@ -64,7 +64,7 @@ class InstallerLaunchTest {
 
     @Test
     void theWizardGetsNoArguments() {
-        String script = InstallerLaunch.script(List.of(1L), Path.of("a.exe"), InstallerKind.WIZARD, Optional.empty(), LOG);
+        String script = InstallerLaunch.script(List.of(1L), Path.of("a.exe"), InstallerKind.WIZARD, Optional.empty(), LOG, InstallerLaunch.Times.USUAL);
         assertTrue(script.contains("$arguments = ''"));
     }
 
@@ -73,16 +73,31 @@ class InstallerLaunchTest {
         assertEquals("'C:\\Users\\O''Brien\\a.exe'", InstallerLaunch.literal("C:\\Users\\O'Brien\\a.exe"));
         assertEquals("'a\u2019\u2019b'", InstallerLaunch.literal("a\u2019b"));
         String script = InstallerLaunch.script(List.of(1L), Path.of("O'Brien", "a.exe"), InstallerKind.WIZARD,
-                Optional.empty(), LOG);
+                Optional.empty(), LOG, InstallerLaunch.Times.USUAL);
         assertFalse(script.contains("'O'Brien"));
     }
 
     @Test
     void powershellRunsTheScriptHiddenAndWithoutAProfile() {
-        List<String> command = InstallerLaunch.command(Path.of("updates", "apply-update.ps1"));
+        List<String> command = InstallerLaunch.command(Path.of("updates", "apply-update.ps1"), "the-id");
         assertTrue(command.get(0).toLowerCase().endsWith("powershell.exe"));
         assertTrue(command.containsAll(List.of("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File")));
-        assertTrue(command.get(command.size() - 1).endsWith("apply-update.ps1"));
+        // What follows the script's name is the script's own.
+        assertTrue(command.get(command.size() - 2).endsWith("apply-update.ps1"));
+        assertEquals("the-id", command.get(command.size() - 1));
+    }
+
+    @Test
+    void copiesOfAProgramInTwoFoldersHaveUpdateFilesOfTheirOwn() {
+        Path updates = Path.of("updates");
+        var installed = InstallerLaunch.Handover.of(updates, Optional.of(Path.of("C:\\Program Files\\App\\App.exe")));
+        var unzipped = InstallerLaunch.Handover.of(updates, Optional.of(Path.of("D:\\App\\App.exe")));
+        assertFalse(installed.script().equals(unzipped.script()));
+        assertFalse(installed.asked().equals(unzipped.asked()));
+        assertFalse(installed.lock().equals(unzipped.lock()));
+        // One log for both, where the person is told to look.
+        assertEquals(installed.log(), unzipped.log());
+        assertEquals(installed, InstallerLaunch.Handover.of(updates, Optional.of(Path.of("c:\\program files\\APP\\App.exe"))));
     }
 
     @Test
