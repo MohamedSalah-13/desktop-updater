@@ -330,6 +330,23 @@ class UpdateAskedForTwiceTest {
         ran("opened.txt", List.of("old"), log);
     }
 
+    /** What was unpacked the second time is whole, and put in place by the script that was started first. */
+    @Test
+    void aZipUnpackedForAScriptThatDidNotStartIsPutInPlaceByTheEarlierOne() throws Exception {
+        launch(60, 5, 20).start(zip("new", 0), InstallerKind.ZIP, Optional.of(program), updates);
+        InstallerLaunch failing = new InstallerLaunch(command -> {
+            throw new IOException("PowerShell did not start");
+        }, () -> List.of(running.pid()), new Times(60, 5, 20));
+        assertThrows(IOException.class, () -> failing.start(zip("newer", 0), InstallerKind.ZIP, Optional.of(program),
+                updates));
+
+        closeTheProgram();
+
+        String log = log();
+        ran("opened.txt", List.of("newer"), log);
+        installed("newer", log);
+    }
+
     /** They share the updates folder, which is named after the program; each copy's update is its own. */
     @Test
     void copiesOfTheProgramInTwoFoldersAreEachUpdated() throws Exception {

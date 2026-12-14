@@ -135,11 +135,36 @@ public final class InstallerLaunch {
                 .toAbsolutePath().normalize();
         try (FileChannel lock = lock(files)) {
             // Before the zip is unpacked again over the folder an earlier script waits with: that one leaves it.
+            Optional<String> earlier = noted(files);
             String id = UUID.randomUUID().toString();
             ask(files, id);
             ZipFolder.Swap swap = ZipFolder.unpack(installer, program);
-            write(files.script(), folderScript(processes.get(), swap, program, files, times));
-            starter.start(command(files.script(), id));
+            try {
+                write(files.script(), folderScript(processes.get(), swap, program, files, times));
+                starter.start(command(files.script(), id));
+            } catch (IOException | RuntimeException failure) {
+                // The folder is unpacked whole, and the same folders are swapped: the script that waited with the
+                // one before puts this one in place.
+                try {
+                    if (earlier.isPresent()) {
+                        ask(files, earlier.get());
+                    } else {
+                        Files.deleteIfExists(files.asked());
+                    }
+                } catch (IOException notGivenBack) {
+                    failure.addSuppressed(notGivenBack);
+                }
+                throw failure;
+            }
+        }
+    }
+
+    /** The id of the script started last, if one was. */
+    private static Optional<String> noted(Handover files) {
+        try {
+            return Files.exists(files.asked()) ? Optional.of(Files.readString(files.asked()).strip()) : Optional.empty();
+        } catch (IOException unread) {
+            return Optional.empty();
         }
     }
 
