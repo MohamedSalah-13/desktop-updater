@@ -71,7 +71,7 @@ In `pom.xml` (use the newest tag of the library - `gh api repos/MohamedSalah-13/
 <dependency>
     <groupId>com.github.MohamedSalah-13</groupId>
     <artifactId>desktop-updater</artifactId>
-    <version>v0.8.0</version>
+    <version>v0.8.1</version>
 </dependency>
 ```
 

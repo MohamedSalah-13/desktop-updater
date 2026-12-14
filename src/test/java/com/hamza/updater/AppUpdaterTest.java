@@ -182,8 +182,9 @@ class AppUpdaterTest {
         }
         updater.install(installer);
         assertEquals(1, started.size());
-        assertEquals(folder.resolve("apply-update.ps1").toString(), started.get(0).get(started.get(0).size() - 1));
-        String script = Files.readString(folder.resolve("apply-update.ps1"));
+        Path written = InstallerLaunch.Handover.of(folder, Optional.of(folder.resolve("App.exe"))).script();
+        assertEquals(written.toString(), started.get(0).get(started.get(0).size() - 2));
+        String script = Files.readString(written);
         assertTrue(script.startsWith("﻿"), "the script starts with a byte-order mark");
         assertTrue(script.contains("/SILENT /SUPPRESSMSGBOXES /NORESTART"));
         assertTrue(script.contains(installer.toString()));

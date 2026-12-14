@@ -42,6 +42,15 @@ instead of each project carrying its own update code.
 
 ## What's New
 
+### v0.8.1
+
+- **Fixed: an update started twice was installed twice.** A program may ask about unsaved work and stay open
+  after its update was started. When the person then started the update again within two minutes, two scripts
+  waited for the program to close and both went on: the installer ran twice, and the folder of a program
+  shipped as a zip could be lost. Now only the update started last is installed, and the folders of a zip are
+  changed by one script at a time. Copies of the program in two folders, which share the updates folder,
+  each get files of their own there.
+
 ### v0.8.0
 
 - **Fixed: the download window froze when the connection went silent.** It stayed on «Downloading the
@@ -156,7 +165,7 @@ permission, open an issue in this repository.
 <dependency>
     <groupId>com.github.MohamedSalah-13</groupId>
     <artifactId>desktop-updater</artifactId>
-    <version>v0.8.0</version>
+    <version>v0.8.1</version>
 </dependency>
 ```
 
@@ -588,6 +597,9 @@ An installer cannot replace the files of a program that is still running. So the
 PowerShell script in `%LOCALAPPDATA%\<program name>-updates\` that waits for the program to close (up to two
 minutes), runs the installer, then opens the program again. The log is `update.log` in the same folder, and
 it is the first thing to read if an update did not happen.
+
+A program may stay open after all, because it asked about unsaved work, and the update be started again. Then
+only the script started last installs it; the earlier one says so in the log and ends.
 
 If one installation holds more than one program (a client and a server, for example), or another window of
 the same program is open, the library asks the user to close them first, because the installer does not
